@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Security and secrets
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+
+# ESP-IDF
+esp32/build/
+esp32/managed_components/
+esp32/sdkconfig
+esp32/sdkconfig.old
+
+# Generated images
+data/stego_images/*
+!data/stego_images/.gitkeep
+
+# Logs and databases
+*.log
+*.db
+
+# Operating system
+.DS_Store
+Thumbs.db
