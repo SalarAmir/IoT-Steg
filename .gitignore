@@ -29,3 +29,15 @@ data/stego_images/*
 # Operating system
 .DS_Store
 Thumbs.db
+# Additional generated files
+.venv-*/
+esp32/sdkconfig*
+!esp32/sdkconfig.defaults
+esp32/build/
+esp32/managed_components/
+data/cover_images/cover.bmp
+data/stego_images/*.bmp
+# Local development configurations
+.vscode/
+esp32/.vscode/
+esp32/.clangd

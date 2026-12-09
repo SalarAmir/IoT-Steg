@@ -1,0 +1,20 @@
+ .gitignore                          |  10 [32m+[m[31m-[m
+ .vscode/settings.json               |   4 [32m+[m
+ esp32/.clangd                       |   2 [32m+[m
+ esp32/.vscode/c_cpp_properties.json |  20 [32m++[m
+ esp32/.vscode/launch.json           |  10 [32m+[m
+ esp32/.vscode/settings.json         |   9 [32m+[m
+ esp32/CMakeLists.txt                |   5 [32m+[m
+ esp32/main/CMakeLists.txt           |  11 [32m+[m
+ esp32/main/main.c                   | 425 [32m++++++++++++++++++++++++++++++++++++[m
+ gateway/camera.py                   |  28 [32m+++[m
+ gateway/config.py                   |   9 [32m+[m
+ gateway/crypto.py                   |  40 [32m++++[m
+ gateway/main.py                     |  75 [32m+++++++[m
+ gateway/metrics.py                  |  36 [32m+++[m
+ gateway/session_manager.py          |   9 [32m+[m
+ gateway/steganography.py            |  80 [32m+++++++[m
+ gateway/tcp_sender.py               |  39 [32m++++[m
+ requirements.txt                    |   3 [32m+[m[31m-[m
+ simulation/mock_esp32.py            | 109 [32m+++++++++[m
+ 19 files changed, 922 insertions(+), 2 deletions(-)
