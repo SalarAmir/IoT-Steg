@@ -1,425 +1,203 @@
+/* IoT-Steg v2 ESP32-WROOM-32D demo firmware.
+ * STG2 challenge/freshness, NIST SP 800-232 Ascon-AEAD128,
+ * monotonic NVS anti-replay sequence and authenticated ACK.
+ * Uses publicly known DEMO KEK; not suitable for deployed security.
+ */
 #include <stdio.h>
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
-
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "esp_err.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "nvs.h"
 #include "nvs_flash.h"
-#include "esp_err.h"
-
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/sockets.h"
-#include "psa/crypto.h"
-
+#include "ascon_aead128.h"
 
 #define WIFI_SSID "IoT-Steg-Test"
 #define WIFI_PASS "iotsteg123"
-
 #define PORT 9000
-#define IMAGE_SIZE 12342
-#define PAYLOAD_SIZE 44
+#define MAX_BMP_BYTES (64U * 1024U)
+#define HEADER_BYTES 58
+#define FRAME_BYTES 90
+#define FRESHNESS_US (10LL * 1000000LL)
+#define DEVICE_ID 2
+#define SENDER_ID 1
 
-
-// PUBLIC demonstration key only
-static const uint8_t KEK[16] = {
-    0x00, 0x11, 0x22, 0x33,
-    0x44, 0x55, 0x66, 0x77,
-    0x88, 0x99, 0xAA, 0xBB,
-    0xCC, 0xDD, 0xEE, 0xFF
+static const uint8_t DEMO_KEK[16]={
+  0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,
+  0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff
 };
-
-static uint8_t image_buffer[IMAGE_SIZE];
+static const uint8_t MAGIC[4]={'S','T','G','2'};
+static const uint8_t ACK_SUFFIX[4]={'A','C','K','2'};
 static uint8_t session_key[16];
+static uint64_t last_sequence=0;
 
-
-// ==============================
-// 1. Initialize Wi-Fi
-// ==============================
-
-static void init_wifi(void)
-{
-    esp_err_t ret = nvs_flash_init();
-
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES ||
-        ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
-    {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-
-    ESP_ERROR_CHECK(ret);
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-
-    esp_netif_create_default_wifi_ap();
-
-    wifi_init_config_t cfg =
-        WIFI_INIT_CONFIG_DEFAULT();
-
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    wifi_config_t wifi_config = {
-        .ap = {
-            .ssid = WIFI_SSID,
-            .password = WIFI_PASS,
-            .ssid_len = sizeof(WIFI_SSID) - 1,
-            .channel = 1,
-            .max_connection = 4,
-            .authmode = WIFI_AUTH_WPA2_PSK
-        },
-    };
-
-    ESP_ERROR_CHECK(
-        esp_wifi_set_mode(WIFI_MODE_AP)
-    );
-
-    ESP_ERROR_CHECK(
-        esp_wifi_set_config(
-            WIFI_IF_AP,
-            &wifi_config
-        )
-    );
-
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    printf("[WIFI] Access point started\n");
-    printf("[WIFI] SSID: %s\n", WIFI_SSID);
-    printf("[WIFI] IP: 192.168.4.1 (default)\n");
+static uint16_t get16be(const uint8_t *p) {return ((uint16_t)p[0]<<8)|p[1];}
+static uint32_t get32le(const uint8_t *p) {
+  return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static uint64_t get64be(const uint8_t *p) {
+  uint64_t v=0; for(int i=0;i<8;i++) v=(v<<8)|p[i]; return v;
+}
+static bool send_exact(int fd,const uint8_t *data,size_t n) {
+  while(n){int k=send(fd,data,n,0);if(k<=0)return false;data+=k;n-=(size_t)k;}
+  return true;
+}
+static bool read_exact(int fd,uint8_t *data,size_t n) {
+  while(n){int k=recv(fd,data,n,0);if(k<=0)return false;data+=k;n-=(size_t)k;}
+  return true;
+}
+static void reject(int fd,const char *reason) {
+  printf("[SECURITY] NAK: %s\n",reason);
+  (void)send_exact(fd,(const uint8_t *)"NAK",3);
+}
+static bool load_sequence(void) {
+  nvs_handle_t handle;
+  esp_err_t err=nvs_open("stg2",NVS_READONLY,&handle);
+  if(err==ESP_ERR_NVS_NOT_FOUND) return true;
+  if(err!=ESP_OK) return false;
+  err=nvs_get_u64(handle,"last_seq",&last_sequence);
+  nvs_close(handle);
+  return err==ESP_OK||err==ESP_ERR_NVS_NOT_FOUND;
+}
+static bool store_sequence(uint64_t seq) {
+  nvs_handle_t handle;
+  if(nvs_open("stg2",NVS_READWRITE,&handle)!=ESP_OK) return false;
+  esp_err_t err=nvs_set_u64(handle,"last_seq",seq);
+  if(err==ESP_OK) err=nvs_commit(handle);
+  nvs_close(handle);
+  return err==ESP_OK;
+}
+static void init_wifi(void) {
+  esp_err_t err=nvs_flash_init();
+  if(err==ESP_ERR_NVS_NO_FREE_PAGES||err==ESP_ERR_NVS_NEW_VERSION_FOUND){
+    ESP_ERROR_CHECK(nvs_flash_erase());err=nvs_flash_init();
+  }
+  ESP_ERROR_CHECK(err);
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  esp_netif_create_default_wifi_ap();
+  wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+  wifi_config_t wifi={.ap={.ssid=WIFI_SSID,.password=WIFI_PASS,.channel=1,
+                             .max_connection=4,.authmode=WIFI_AUTH_WPA2_PSK}};
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP,&wifi));
+  ESP_ERROR_CHECK(esp_wifi_start());
+  printf("[WIFI] SSID: %s; AP 192.168.4.1\n",WIFI_SSID);
 }
 
-
-// ==============================
-// 2. Receive exact number of bytes
-// ==============================
-
-static bool receive_exact(
-    int client,
-    uint8_t *buffer,
-    size_t length
-)
-{
-    size_t received = 0;
-
-    while (received < length)
-    {
-        int result = recv(
-            client,
-            buffer + received,
-            length - received,
-            0
-        );
-
-        if (result <= 0)
-            return false;
-
-        received += result;
-    }
-
-    return true;
+/* Stego bits exist only in 24-bit BGR pixels; do not read BMP row padding. */
+static bool extract_frame(const uint8_t *bmp,size_t len,uint8_t frame[FRAME_BYTES]) {
+  if(len<54||bmp[0]!='B'||bmp[1]!='M') return false;
+  uint32_t off=get32le(bmp+10),dib=get32le(bmp+14);
+  int32_t w=(int32_t)get32le(bmp+18),h=(int32_t)get32le(bmp+22);
+  uint32_t compression=get32le(bmp+30);
+  if(dib<40||w<=0||h==0||bmp[26]!=1||bmp[27]!=0||
+     bmp[28]!=24||bmp[29]!=0||compression!=0) return false;
+  uint64_t rowbytes=(uint64_t)(uint32_t)w*3;
+  uint64_t stride=(rowbytes+3u)&~UINT64_C(3);
+  uint64_t rows=h<0?-(int64_t)h:(int64_t)h;
+  if(off<54||off>len||stride*rows>len-off||rowbytes*rows<FRAME_BYTES*8) return false;
+  memset(frame,0,FRAME_BYTES);
+  for(size_t i=0;i<FRAME_BYTES*8;i++) {
+    uint64_t pos=(uint64_t)off+((uint64_t)i/rowbytes)*stride+((uint64_t)i%rowbytes);
+    frame[i/8]=(uint8_t)((frame[i/8]<<1)|(bmp[pos]&1));
+  }
+  return true;
 }
 
-
-// ==============================
-// 3. Extract hidden LSB payload
-// ==============================
-
-static bool extract_payload(
-    const uint8_t *image,
-    size_t image_size,
-    uint8_t *payload
-)
-{
-    if (image_size < 54)
-        return false;
-
-    if (image[0] != 'B' || image[1] != 'M')
-        return false;
-
-    uint32_t offset =
-        (uint32_t)image[10] |
-        ((uint32_t)image[11] << 8) |
-        ((uint32_t)image[12] << 16) |
-        ((uint32_t)image[13] << 24);
-
-    if (offset < 54 || offset > image_size)
-        return false;
-
-    if (image_size - offset < PAYLOAD_SIZE * 8)
-        return false;
-
-    for (int i = 0; i < PAYLOAD_SIZE; i++)
-    {
-        uint8_t byte = 0;
-
-        for (int j = 0; j < 8; j++)
-        {
-            uint8_t bit =
-                image[offset + i * 8 + j] & 1;
-
-            byte = (byte << 1) | bit;
-        }
-
-        payload[i] = byte;
-    }
-
-    printf("[LSB] Hidden payload extracted\n");
-
-    return true;
+static bool process_frame(const uint8_t frame[FRAME_BYTES],const uint8_t challenge[16],
+                          int64_t issued_us,int fd) {
+  if(memcmp(frame,MAGIC,4)!=0||get16be(frame+4)!=FRAME_BYTES||
+     get16be(frame+6)!=SENDER_ID||get16be(frame+8)!=DEVICE_ID) {
+    reject(fd,"malformed STG2 header");return false;
+  }
+  uint64_t seq=get64be(frame+10);
+  if(seq<=last_sequence){reject(fd,"replayed/nonmonotonic sequence");return false;}
+  if(memcmp(frame+26,challenge,16)!=0){reject(fd,"challenge mismatch/replay");return false;}
+  if(esp_timer_get_time()-issued_us>FRESHNESS_US){reject(fd,"10 second freshness deadline exceeded");return false;}
+  uint8_t new_session[16];
+  const uint8_t *nonce=frame+42;
+  if(!ascon_aead128_decrypt(DEMO_KEK,nonce,frame,HEADER_BYTES,
+                            frame+HEADER_BYTES,32,new_session)){
+    reject(fd,"Ascon authentication failed");return false;
+  }
+  /* On hardware without trusted UTC, authenticated timestamp (bytes 18..25)
+   * is retained but checked via 10-second receiver challenge deadline instead.
+   * Never claim this alone enforces a global wall-clock timestamp window. */
+  if(!store_sequence(seq)){
+    memset(new_session,0,sizeof new_session);
+    reject(fd,"anti-replay NVS commit failed");return false;
+  }
+  last_sequence=seq;
+  memcpy(session_key,new_session,16);
+  memset(new_session,0,sizeof new_session);
+  printf("[ASCON] Authenticated. Session key installed; seq=%llu, gateway UTC=%llu\n",
+         (unsigned long long)seq,(unsigned long long)get64be(frame+18));
+  /* Authenticated ACK under newly established session key, AD binds the header. */
+  uint8_t ack_nonce[16],ack_ad[HEADER_BYTES+4],ct_tag[3+16];
+  esp_fill_random(ack_nonce,sizeof ack_nonce);
+  memcpy(ack_ad,frame,HEADER_BYTES);
+  memcpy(ack_ad+HEADER_BYTES,ACK_SUFFIX,4);
+  ascon_aead128_encrypt(session_key,ack_nonce,ack_ad,sizeof ack_ad,
+                        (const uint8_t *)"ACK",3,ct_tag);
+  bool sent=send_exact(fd,(const uint8_t *)"ACK",3)&&
+            send_exact(fd,ack_nonce,16)&&send_exact(fd,ct_tag,sizeof ct_tag);
+  printf(sent?"[TCP] Authenticated ACK sent\n":"[TCP] Authenticated ACK send failed\n");
+  return sent;
 }
 
-
-// ==============================
-// 4. Authenticate and decrypt
-// ==============================
-
-static bool decrypt_payload(
-    const uint8_t *payload
-)
-{
-    psa_key_attributes_t attributes =
-        PSA_KEY_ATTRIBUTES_INIT;
-
-    psa_key_id_t key_id = 0;
-
-    psa_set_key_type(
-        &attributes,
-        PSA_KEY_TYPE_AES
-    );
-
-    psa_set_key_bits(&attributes, 128);
-
-    psa_set_key_usage_flags(
-        &attributes,
-        PSA_KEY_USAGE_DECRYPT
-    );
-
-    psa_set_key_algorithm(
-        &attributes,
-        PSA_ALG_GCM
-    );
-
-    psa_status_t status = psa_import_key(
-        &attributes,
-        KEK,
-        sizeof(KEK),
-        &key_id
-    );
-
-    psa_reset_key_attributes(&attributes);
-
-    if (status != PSA_SUCCESS)
-    {
-        printf("[CRYPTO] Key import failed: %ld\n",
-               (long)status);
-
-        return false;
+static void tcp_server(void) {
+  int server=socket(AF_INET,SOCK_STREAM,IPPROTO_IP);
+  if(server<0){printf("[TCP] socket failed\n");return;}
+  int reuse=1;
+  setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof reuse);
+  struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(PORT),
+                            .sin_addr.s_addr=htonl(INADDR_ANY)};
+  if(bind(server,(struct sockaddr *)&addr,sizeof addr)<0||listen(server,2)<0){
+    printf("[TCP] bind/listen failed\n");close(server);return;
+  }
+  printf("[TCP] Listening on port %d (STG2)\n",PORT);
+  while(true){
+    int fd=accept(server,NULL,NULL);
+    if(fd<0)continue;
+    struct timeval timeout={.tv_sec=12,.tv_usec=0};
+    setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);
+    uint8_t challenge[16],greeting[20];
+    esp_fill_random(challenge,sizeof challenge);
+    memcpy(greeting,"CHL2",4);memcpy(greeting+4,challenge,16);
+    int64_t issued=esp_timer_get_time();
+    if(!send_exact(fd,greeting,sizeof greeting)){close(fd);continue;}
+    uint8_t sizebuf[4];
+    if(!read_exact(fd,sizebuf,4)) {reject(fd,"missing size");close(fd);continue;}
+    uint32_t image_size=(uint32_t)sizebuf[0]<<24|(uint32_t)sizebuf[1]<<16|
+                        (uint32_t)sizebuf[2]<<8|sizebuf[3];
+    if(image_size<54||image_size>MAX_BMP_BYTES){reject(fd,"invalid image size");close(fd);continue;}
+    uint8_t *image=malloc(image_size);
+    if(!image){reject(fd,"out of memory");close(fd);continue;}
+    if(!read_exact(fd,image,image_size)){
+      reject(fd,"incomplete BMP");free(image);close(fd);continue;
     }
-
-    uint8_t recovered_key[16] = {0};
-    size_t output_length = 0;
-
-    status = psa_aead_decrypt(
-        key_id,
-        PSA_ALG_GCM,
-
-        payload,       // Nonce
-        12,
-
-        NULL,          // Associated data
-        0,
-
-        payload + 12,  // Ciphertext and tag
-        32,
-
-        recovered_key,
-        sizeof(recovered_key),
-        &output_length
-    );
-
-    psa_destroy_key(key_id);
-
-    if (status != PSA_SUCCESS ||
-        output_length != 16)
-    {
-        printf("[CRYPTO] Authentication failed: %ld\n",
-               (long)status);
-
-        return false;
-    }
-
-    memcpy(session_key, recovered_key, 16);
-
-    printf("[CRYPTO] Authentication passed\n");
-    printf("[SESSION] Session key installed in RAM\n");
-
-    return true;
+    uint8_t frame[FRAME_BYTES];
+    if(!extract_frame(image,image_size,frame)) reject(fd,"invalid BMP/stego payload");
+    else (void)process_frame(frame,challenge,issued,fd);
+    free(image);close(fd);
+  }
 }
-
-
-// ==============================
-// 5. Start TCP receiver
-// ==============================
-
-static void tcp_server(void)
-{
-    int server = socket(
-        AF_INET,
-        SOCK_STREAM,
-        IPPROTO_IP
-    );
-
-    if (server < 0)
-    {
-        printf("[TCP] Socket creation failed\n");
-        return;
-    }
-
-    struct sockaddr_in address = {
-        .sin_family = AF_INET,
-        .sin_port = htons(PORT),
-        .sin_addr.s_addr = htonl(INADDR_ANY)
-    };
-
-    if (bind(
-        server,
-        (struct sockaddr *)&address,
-        sizeof(address)
-    ) < 0)
-    {
-        printf("[TCP] Bind failed\n");
-        close(server);
-        return;
-    }
-
-    if (listen(server, 2) < 0)
-    {
-        printf("[TCP] Listen failed\n");
-        close(server);
-        return;
-    }
-
-    printf("[TCP] Listening on port %d\n", PORT);
-
-    while (1)
-    {
-        int client = accept(server, NULL, NULL);
-
-        if (client < 0)
-        {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-
-        struct timeval timeout = {
-            .tv_sec = 10,
-            .tv_usec = 0
-        };
-
-        setsockopt(
-            client,
-            SOL_SOCKET,
-            SO_RCVTIMEO,
-            &timeout,
-            sizeof(timeout)
-        );
-
-        printf("[TCP] Gateway connected\n");
-
-        uint32_t network_size;
-        bool success = false;
-
-        if (receive_exact(
-            client,
-            (uint8_t *)&network_size,
-            4
-        ))
-        {
-            uint32_t image_size =
-                ntohl(network_size);
-
-            if (image_size == IMAGE_SIZE)
-            {
-                if (receive_exact(
-                    client,
-                    image_buffer,
-                    image_size
-                ))
-                {
-                    printf(
-                        "[TCP] Image received: %lu bytes\n",
-                        (unsigned long)image_size
-                    );
-
-                    uint8_t payload[PAYLOAD_SIZE];
-
-                    if (extract_payload(
-                        image_buffer,
-                        image_size,
-                        payload
-                    ))
-                    {
-                        success =
-                            decrypt_payload(payload);
-                    }
-                }
-            }
-            else
-            {
-                printf("[TCP] Invalid image size\n");
-            }
-        }
-
-        const char *response =
-            success ? "ACK" : "NAK";
-
-        int sent = 0;
-
-        while (sent < 3)
-        {
-            int n = send(
-                client,
-                response + sent,
-                3 - sent,
-                0
-            );
-
-            if (n <= 0)
-                break;
-
-            sent += n;
-        }
-
-        printf("[TCP] %s %s\n",
-               response,
-               sent == 3 ? "sent" : "send failed");
-
-        close(client);
-    }
-}
-
-
-// ==============================
-// 6. Main program
-// ==============================
-
-void app_main(void)
-{
-    printf("\n==========================\n");
-    printf("    IoT-Steg ESP32-S2\n");
-    printf("==========================\n");
-
-    if (psa_crypto_init() != PSA_SUCCESS)
-    {
-        printf("[CRYPTO] Initialization failed\n");
-        return;
-    }
-
-    init_wifi();
-
-    tcp_server();
+void app_main(void) {
+  printf("\n=== IoT-Steg ESP32-WROOM-32D / NIST Ascon-AEAD128 / STG2 ===\n");
+  init_wifi();
+  if(!load_sequence()) {printf("[ERROR] Cannot read replay counter NVS\n");return;}
+  printf("[SECURITY] NVS high-water sequence: %llu\n",(unsigned long long)last_sequence);
+  tcp_server();
 }
