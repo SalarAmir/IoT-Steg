@@ -1,0 +1,18 @@
+# In venv, project root: mock
+python -m pytest -q tests/test_security_v2.py
+python -m simulation.mock_esp32_v2
+# second Python terminal:
+$env:IOT_STEG_HOST = "127.0.0.1"
+python -m gateway.demo_ascon --count 3 --interval 1
+python -m tests.hardware_attack_v2
+
+# Hardware: ESP-IDF terminal, esp32 folder
+idf.py set-target esp32
+idf.py build
+idf.py -p COM9 flash monitor
+# second Python terminal after laptop joins IoT-Steg-Test Wi-Fi:
+$env:IOT_STEG_HOST = "192.168.4.1"
+python -m gateway.demo_ascon --count 5 --interval 1
+python -m tests.hardware_attack_v2
+# Continuous 10-minute key rotations:
+python -m gateway.demo_ascon --count 0 --interval 600
