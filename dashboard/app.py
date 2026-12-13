@@ -5,7 +5,6 @@ import ipaddress
 import os
 import sqlite3
 import threading
-import time
 from io import BytesIO, StringIO
 from pathlib import Path
 
@@ -14,10 +13,11 @@ from werkzeug.exceptions import BadRequest
 
 from dashboard.database import EVENT_COLUMNS, ROOT, connect, database_path, initialize
 from dashboard.demo import DemoJob, image_sample
-from dashboard.event_logger import EVENTS, utc_now
+from dashboard.event_logger import EVENTS
 from dashboard.queries import MODES, Reading, rows
 from dashboard.serial_monitor import SerialMonitor, available_ports
 from gateway.exchange_lock import ExchangeBusy
+from gateway.telemetry import Collection
 
 DEFAULT_LAB_TARGET = "192.168.4.1:9000"
 
@@ -42,7 +42,6 @@ def create_app(path=None):
     job = DemoJob(path)
     monitor = SerialMonitor(path)
     command_lock = threading.Lock()
-    started = time.monotonic()
     authorized = {DEFAULT_LAB_TARGET, *os.getenv("IOT_STEG_LAB_RECEIVERS", "").replace(" ", "").split(",")}
 
     @app.before_request
@@ -143,11 +142,10 @@ def create_app(path=None):
     def save_settings():
         mode = g.body.get("mode")
         host, port = g.body.get("physical_host"), g.body.get("physical_port")
-        synthetic = g.body.get("simulated_telemetry", False)
         if not isinstance(mode, str) or mode not in MODES:
             raise ValueError("Select a valid operating mode.")
-        if not isinstance(host, str) or not isinstance(synthetic, bool):
-            raise ValueError("Use an IPv4 address and a boolean telemetry preference.")
+        if not isinstance(host, str):
+            raise ValueError("Use an IPv4 address for the lab receiver.")
         if lab_target(host, port) not in authorized:
             raise ValueError("Authorize this receiver in IOT_STEG_LAB_RECEIVERS before selecting it.")
         with command_lock:
@@ -155,23 +153,15 @@ def create_app(path=None):
                 raise ExchangeBusy("Wait for the current dashboard operation before changing mode.")
             with connect(path) as db:
                 db.execute(
-                    """UPDATE dashboard_settings SET mode = ?, physical_host = ?,
-                       physical_port = ?, simulated_telemetry = ? WHERE id = 1""",
-                    (mode, host, port, synthetic),
+                    "UPDATE dashboard_settings SET mode = ?, physical_host = ?, physical_port = ? WHERE id = 1",
+                    (mode, host, port),
                 )
         return settings()
 
     @app.get("/api/telemetry")
     def telemetry():
         with connect(path) as db:
-            settings_data = Reading(db).settings
-        if settings_data["simulated_telemetry"]:
-            return jsonify(
-                source="simulated", temperature=24.2, humidity=48.0, battery_voltage=3.78,
-                uptime_seconds=int(time.monotonic() - started), timestamp=utc_now(),
-            )
-        return jsonify(source="unavailable", temperature=None, humidity=None,
-                       battery_voltage=None, uptime_seconds=None, timestamp=None)
+            return jsonify(Reading(db).telemetry())
 
     @app.get("/api/illustration")
     def illustration():
@@ -188,15 +178,21 @@ def create_app(path=None):
         count = g.body.get("count", 1)
         if type(count) is not int or count not in {1, 3}:
             raise ValueError("Exchange count must be 1 or 3.")
+        collect = g.body.get("telemetry", False)
+        if type(collect) is not bool:
+            raise ValueError("Telemetry must be true or false.")
+        options = Collection(g.body.get("samples", 10), g.body.get("telemetry_interval", 2)) if collect else None
         with command_lock:
             with connect(path) as db:
                 reading = Reading(db)
             host, port = reading.host, reading.port
             if host is None:
                 raise ValueError("Select Mock or Physical mode to start an STG2 exchange.")
+            if collect and reading.mode != "mock":
+                raise ValueError("Telemetry currently requires the local mock receiver.")
             if reading.mode == "hardware" and lab_target(host, port) not in authorized:
                 return jsonify(error="This physical receiver is no longer authorized."), 403
-            job.start("exchange", job.exchanges, host, port, reading.mode, count)
+            job.start("telemetry" if collect else "exchange", job.exchanges, host, port, reading.mode, count, options)
         return jsonify(status="started"), 202
 
     @app.post("/api/demo/security-test")

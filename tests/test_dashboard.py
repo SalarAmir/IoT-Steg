@@ -107,7 +107,8 @@ def test_modes_inputs_and_local_controls(tmp_path, monkeypatch):
     settings.update(physical_host="192.168.10.22", simulated_telemetry=True)
     assert client.post("/api/settings", json=settings).status_code == 200
     assert client.get("/api/overview").json["mode"] == "hardware"
-    assert client.get("/api/telemetry").json["source"] == "simulated"
+    assert client.get("/api/telemetry").json["source"] == "unavailable"
+    assert client.post("/api/demo/exchange", json={"telemetry": True}).status_code == 400
     settings["mode"] = "illustrative"
     assert client.post("/api/settings", json=settings).status_code == 200
     assert client.post("/api/demo/exchange", json={"count": 1}).status_code == 400

@@ -114,9 +114,11 @@ on the workstation to collect those logs.
   timestamps are assigned by the workstation in UTC.
 - The steganography preview embeds public sample text. Live PSNR and SSIM
   use the actual exchange images. Only the illustrative BMP pair is
-  served by Flask. CPU, RAM, energy, BER, and sensor values remain unmeasured.
-  The optional telemetry illustration is served separately and never
-  inserted in the event store.
+  served by Flask. CPU, RAM, energy, and BER remain unmeasured.
+- In Mock mode, **Collect telemetry** runs a new STG2 exchange and requests
+  authenticated simulated readings on the same connection. Readings are saved
+  only after gateway validation. Physical telemetry support is pending.
+  See the [TEL2 protocol notes](TELEMETRY_PROTOCOL.md).
 - STG2 uses a public demonstration KEK. The server binds to loopback.
   The dashboard does not schedule key rotations. The existing gateway
   CLI has a 600-second default rotation interval when explicitly started

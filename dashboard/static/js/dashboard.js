@@ -71,11 +71,17 @@ function renderOverview(data) {
     byId("mode-label").className = `pill ${data.mode === "illustrative" ? "warning" : "info"}`;
     const activeJob = data.job.running || commandPending;
     for (const button of document.querySelectorAll("[data-exchange]")) {
-        button.disabled = activeJob || data.mode === "illustrative";
+        button.disabled = activeJob || data.mode === "illustrative" ||
+            (button.hasAttribute("data-telemetry") && data.mode !== "mock");
     }
     byId("run-tests").disabled = activeJob;
+    const jobMessages = {
+        exchange: "Exchange pending · awaiting confirmed outcome",
+        telemetry: "Starting STG2 exchange and collecting authenticated telemetry…",
+        "security-test": "Running offline STG2 regression suite…",
+    };
     text("job-message", data.job.running ?
-        (data.job.kind === "exchange" ? "Exchange pending · awaiting confirmed outcome" : "Running offline STG2 regression suite…") :
+        jobMessages[data.job.kind] :
         (data.job.message || (data.mode === "illustrative" ?
             "Open Steganography to see the illustrative BMP comparison." : "Send a session key to the configured receiver.")));
     for (const [field, value, note] of [
@@ -241,13 +247,29 @@ function renderPerformance(overview, metrics) {
     chart("activity", metrics.activity.map(event => event.hour.slice(5)), metrics.activity.map(event => event.count), {type: "bar"});
 }
 
-function renderTelemetry(data) {
-    text("telemetry-source", data.source === "simulated" ? "Simulated telemetry" : unavailable);
+function renderTelemetry(data, overview) {
+    const simulated = data.source === "simulated";
+    text("telemetry-source", simulated ? "Simulated · authenticated" : unavailable);
+    byId("telemetry-source").className = `pill ${simulated ? "success" : "warning"}`;
+    let note = "Select Mock receiver to collect simulated readings.";
+    if (overview.mode === "hardware") note = "Physical ESP32 telemetry support is pending.";
+    if (overview.mode === "mock") note = overview.job.running && overview.job.kind === "telemetry" ?
+        "Collection running on the mock receiver." : "Encrypted TCP readings from the virtual ESP32.";
+    text("telemetry-note", note);
     cards("telemetry-details", [
-        ["Temperature", fmt(data.temperature, 1, " °C")], ["Humidity", fmt(data.humidity, 1, "%")],
-        ["Battery voltage", fmt(data.battery_voltage, 2, " V")],
-        ["Device uptime", fmt(data.uptime_seconds, 0, " s")], ["Last telemetry", timestamp(data.timestamp)],
+        ["Temperature", fmt(data.temperature, 2, " °C")], ["Humidity", fmt(data.humidity, 2, "%")],
+        ["Battery voltage", fmt(data.battery_voltage, 3, " V")],
+        ["Device uptime", fmt(data.uptime_seconds, 0, " s")], ["Reading timestamp", timestamp(data.timestamp)],
+        ["Message counter", data.message_counter ?? "—"], ["Active session sequence", data.active_session_sequence ?? "—"],
+        ["Latest reading session", data.session_sequence ?? "—"],
+        ["Accepted readings", overview.mode === "mock" ? data.accepted : "—"],
+        ["Rejected readings", overview.mode === "mock" ? data.rejected : "—"],
+        ["Last authentication result", data.last_authentication?.outcome === "accepted" ?
+            "Authenticated" : label(data.last_authentication?.event_type)],
     ]);
+    metricSeries("telemetry-temperature", data.history, "temperature", {color: "#f3c477"});
+    metricSeries("telemetry-humidity", data.history, "humidity", {color: "#82b8ff"});
+    metricSeries("telemetry-voltage", data.history, "battery_voltage", {color: "#60d9ae"});
 }
 
 function renderSerial(data) {
@@ -277,7 +299,6 @@ async function populateSettings() {
     form.elements.mode.value = data.mode;
     form.elements.physical_host.value = data.physical_host;
     form.elements.physical_port.value = data.physical_port;
-    form.elements.simulated_telemetry.checked = Boolean(data.simulated_telemetry);
 }
 
 async function populatePorts() {
@@ -320,7 +341,7 @@ async function refresh() {
         } else if (selected === "performance") {
             renderPerformance(overview, await request("/api/metrics"));
         } else if (selected === "telemetry") {
-            renderTelemetry(await request("/api/telemetry"));
+            renderTelemetry(await request("/api/telemetry"), overview);
         } else if (selected === "settings") {
             renderSerial(await request("/api/serial"));
         }
@@ -366,7 +387,9 @@ async function command(path, body) {
 }
 
 for (const button of document.querySelectorAll("[data-exchange]")) {
-    button.addEventListener("click", () => command("/api/demo/exchange", {count: Number(button.dataset.exchange)}));
+    button.addEventListener("click", () => command("/api/demo/exchange", {
+        count: Number(button.dataset.exchange), telemetry: button.hasAttribute("data-telemetry"),
+    }));
 }
 byId("run-tests").addEventListener("click", () => command("/api/demo/security-test", {}));
 byId("refresh").addEventListener("click", () => { showError(""); void refresh(); });
@@ -376,7 +399,7 @@ byId("settings-form").addEventListener("submit", (event) => {
     const fields = event.currentTarget.elements;
     void command("/api/settings", {
         mode: fields.mode.value, physical_host: fields.physical_host.value.trim(),
-        physical_port: Number(fields.physical_port.value), simulated_telemetry: fields.simulated_telemetry.checked,
+        physical_port: Number(fields.physical_port.value),
     });
 });
 byId("serial-form").addEventListener("submit", (event) => {

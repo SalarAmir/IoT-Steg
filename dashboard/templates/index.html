@@ -55,7 +55,7 @@
         <div class="command-icon">{{ icon('play') }}</div>
         <div class="command-copy"><h2>Exchange controls</h2><p id="job-message" role="status">Send a session key to the configured receiver.</p></div>
         <div class="button-row"><button data-exchange="1" class="primary">{{ icon('play') }} Run exchange</button>
-          <button data-exchange="3">Run 3 exchanges</button><button id="run-tests">Run security tests</button></div>
+          <button data-exchange="3">Run 3 exchanges</button><button data-exchange="1" data-telemetry>Exchange + telemetry</button><button id="run-tests">Run security tests</button></div>
       </div>
       <div class="metrics-grid">
         {% for id, label, glyph, tone in [
@@ -132,8 +132,19 @@
       </div>
     </section>
     <section data-page="telemetry" hidden>
-      <div class="page-heading"><div><h1>Telemetry</h1><p>Future ESP32 sensor integration.</p></div><span class="pill warning" id="telemetry-source">Unavailable</span></div>
+      <div class="page-heading">
+        <div><h1>Telemetry</h1><p id="telemetry-note">Authenticated readings from the virtual ESP32.</p></div>
+        <div class="button-row"><span class="pill warning" id="telemetry-source">Unavailable</span>
+          <button class="primary" data-exchange="1" data-telemetry>Collect telemetry</button></div>
+      </div>
       <div class="mini-grid" id="telemetry-details"></div>
+      <div class="panel-grid">
+        {% for id, title in [('temperature','Temperature (°C)'),('humidity','Relative humidity (%)'),('voltage','Battery voltage (V)')] %}
+        <article class="panel chart-panel"><h2>{{ title }}</h2><div class="canvas-wrap">
+          <canvas id="telemetry-{{ id }}-chart" aria-label="Authenticated telemetry history · {{ title }}" role="img"></canvas>
+        </div></article>
+        {% endfor %}
+      </div>
     </section>
     <section data-page="settings" hidden>
       <div class="page-heading"><div><h1>Settings</h1><p>Choose the receiver and connect to ESP32 serial output.</p></div></div>
@@ -143,7 +154,6 @@
             <label>Mode<select name="mode"><option value="mock">Mock receiver • 127.0.0.1:9000</option><option value="hardware">Physical receiver</option><option value="illustrative">Illustrative demo data</option></select></label>
             <label>Physical IPv4 address<input name="physical_host" required maxlength="15"></label>
             <label>Physical TCP port<input name="physical_port" type="number" min="1" max="65535" required></label>
-            <label class="checkbox"><input type="checkbox" name="simulated_telemetry"> Show simulated telemetry</label>
             <button type="submit" class="primary">Save settings</button>
           </form>
         </article>

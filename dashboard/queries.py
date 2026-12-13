@@ -6,6 +6,7 @@ from dashboard.event_logger import EVENTS
 from gateway.demo_ascon import ROTATION_INTERVAL
 from gateway.metrics import PSNR_MIN, SSIM_MIN
 from gateway.protocol_v2 import FRAME_SIZE, RECEIVER_ID, SENDER_ID
+from gateway.telemetry import FRAME_TIMEOUT, MAX_INTERVAL
 
 ACTIVE_SECONDS = 120
 EDGES = ("EDGE-01", "EDGE-02", "EDGE-03")
@@ -31,6 +32,12 @@ def cutoff(seconds):
     ).replace("+00:00", "Z")
 
 
+def timestamp_ms(epoch_ms):
+    return (datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=epoch_ms)).isoformat(
+        timespec="milliseconds",
+    ).replace("+00:00", "Z")
+
+
 def target(settings):
     if settings["mode"] == "mock":
         return "127.0.0.1", 9000
@@ -42,7 +49,7 @@ def target(settings):
 class Reading:
     def __init__(self, db):
         self.db = db
-        self.settings = first(db, "SELECT mode, physical_host, physical_port, simulated_telemetry FROM dashboard_settings")
+        self.settings = first(db, "SELECT mode, physical_host, physical_port FROM dashboard_settings")
         self.mode = self.settings["mode"]
         self.host, self.port = target(self.settings)
         endpoint = f"{self.host}:{self.port}"
@@ -57,6 +64,56 @@ class Reading:
                 ORDER BY timestamp DESC, id DESC LIMIT 1""",
             (*self.args, *types),
         )
+
+    def telemetry(self):
+        data = dict(
+            source="unavailable", temperature=None, humidity=None, battery_voltage=None,
+            uptime_seconds=None, timestamp=None, message_counter=None, session_sequence=None,
+            session_established_at=None, active_session_sequence=None, accepted=0, rejected=0,
+            last_authentication=None, history=[],
+        )
+        if self.mode != "mock":
+            return data
+
+        _, endpoint = self.args
+        history = rows(self.db, """
+            SELECT * FROM telemetry_readings WHERE endpoint = ? ORDER BY id DESC LIMIT 60
+        """, (endpoint,))
+        if history:
+            data["source"] = "simulated"
+            for row in history:
+                row["timestamp"] = timestamp_ms(row.pop("reading_timestamp_ms"))
+                row["session_established_at"] = timestamp_ms(row.pop("session_established_ms"))
+                row["temperature"] = row.pop("temperature_centi") / 100
+                row["humidity"] = row.pop("humidity_centi") / 100
+                row["battery_voltage"] = row.pop("voltage_mv") / 1000
+                row["session_sequence"] = row.pop("sequence")
+                row.pop("endpoint")
+            for field in ("temperature", "humidity", "battery_voltage", "uptime_seconds",
+                          "timestamp", "message_counter", "session_sequence", "session_established_at"):
+                data[field] = history[0][field]
+            data["history"] = list(reversed(history))
+        data["accepted"] = self.db.execute(
+            "SELECT COUNT(*) FROM telemetry_readings WHERE endpoint = ?", (endpoint,),
+        ).fetchone()[0]
+        gateway_events = """FROM events WHERE endpoint = ? AND observer = 'gateway'
+                            AND event_type GLOB 'telemetry_*'"""
+        data["rejected"] = self.db.execute(
+            f"SELECT COUNT(*) {gateway_events} AND outcome = 'rejected'", (endpoint,),
+        ).fetchone()[0]
+        data["last_authentication"] = first(self.db, f"""
+            SELECT event_type, outcome, timestamp {gateway_events}
+            AND outcome IN ('accepted', 'rejected') ORDER BY id DESC LIMIT 1
+        """, (endpoint,))
+        lifecycle = first(self.db, f"""
+            SELECT event_type, sequence, timestamp {gateway_events}
+            AND event_type IN ('telemetry_started', 'telemetry_authenticated', 'telemetry_closed')
+            ORDER BY id DESC LIMIT 1
+        """, (endpoint,))
+        if (lifecycle and lifecycle["event_type"] != "telemetry_closed"
+                and lifecycle["timestamp"] >= cutoff(MAX_INTERVAL + FRAME_TIMEOUT + 3)):
+            data["active_session_sequence"] = lifecycle["sequence"]
+        return data
 
     def overview(self):
         counts = dict(self.db.execute(

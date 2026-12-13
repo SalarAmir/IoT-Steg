@@ -10,6 +10,8 @@ import time
 from dashboard.event_logger import EventBatch
 from gateway.protocol_v2 import (CHALLENGE_MAGIC, create_ack, verify_frame)
 from gateway.stego_v2 import extract_bytes
+from gateway.telemetry import MAX_SAMPLES, REQUEST_SIZE, Session, TelemetryRejected, read_frame
+from simulation.virtual_sensor import VirtualSensor
 
 
 def recv_exact(sock, n):
@@ -37,6 +39,7 @@ class MockReceiver:
         self.received = 0
         self.monitor = monitor
         self.monitor_db = monitor_db
+        self.sensor = VirtualSensor()
 
     def serve_connection(self, conn, *, freshness=10):
         events = EventBatch("mock", "mock_receiver", self.monitor_db)
@@ -51,8 +54,8 @@ class MockReceiver:
         conn.settimeout(12)
         challenge = secrets.token_bytes(16)
         started = time.monotonic()
-        conn.sendall(CHALLENGE_MAGIC + challenge)
         try:
+            conn.sendall(CHALLENGE_MAGIC + challenge)
             n = struct.unpack("!I", recv_exact(conn, 4))[0]
             if not 54 <= n <= 65536:
                 raise ValueError("Bad image size")
@@ -82,6 +85,33 @@ class MockReceiver:
                 conn.sendall(b"NAK")
             except OSError:
                 pass
+            return
+
+        with Session(session_key, challenge, seq, receiver=True) as session:
+            del session_key
+            session.confirm()
+            if self.monitor:
+                events.flush()
+            self._serve_telemetry(conn, session, events)
+
+    def _serve_telemetry(self, conn, session, events):
+        try:
+            for _ in range(MAX_SAMPLES):
+                request = read_frame(conn, REQUEST_SIZE)
+                if request is None:
+                    return
+                response = session.respond(request, self.sensor.sample)
+                events.add("telemetry_encrypted")
+                conn.sendall(response)
+                events.add("telemetry_transmitted")
+                if self.monitor:
+                    events.flush()
+        except TelemetryRejected as exc:
+            events.add(exc.event_type)
+        except OSError:
+            # A legacy client may close immediately after receiving the STG2 ACK.
+            if session.counter:
+                events.add("telemetry_transport_error")
 
 
 def main():

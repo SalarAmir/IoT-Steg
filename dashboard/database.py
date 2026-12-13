@@ -55,6 +55,23 @@ def initialize(path):
             );
             CREATE INDEX IF NOT EXISTS events_source_time ON events(source, timestamp DESC, id DESC);
             CREATE INDEX IF NOT EXISTS events_source_type ON events(source, event_type, id DESC);
+            CREATE INDEX IF NOT EXISTS events_telemetry ON events(endpoint, event_type, id DESC)
+                WHERE event_type GLOB 'telemetry_*' AND observer = 'gateway';
+            CREATE TABLE IF NOT EXISTS telemetry_readings (
+                id INTEGER PRIMARY KEY,
+                endpoint TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                sequence TEXT NOT NULL,
+                message_counter INTEGER NOT NULL,
+                session_established_ms INTEGER NOT NULL,
+                reading_timestamp_ms INTEGER NOT NULL,
+                temperature_centi INTEGER NOT NULL,
+                humidity_centi INTEGER NOT NULL,
+                voltage_mv INTEGER NOT NULL,
+                uptime_seconds INTEGER NOT NULL,
+                UNIQUE(endpoint, device_id, sequence, message_counter)
+            );
+            CREATE INDEX IF NOT EXISTS telemetry_endpoint_history ON telemetry_readings(endpoint, id DESC);
             CREATE TABLE IF NOT EXISTS dashboard_settings (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
                 mode TEXT NOT NULL,

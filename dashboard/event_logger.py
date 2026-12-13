@@ -40,6 +40,18 @@ EVENTS = {
     "nak": ("warning", "rejected", "Gateway received an unauthenticated NAK. Reason unavailable."),
     "rotation_success": ("success", "confirmed", "Gateway confirmed the session rotation."),
     "rotation_failure": ("error", "failed", "Gateway could not confirm the session rotation."),
+    "telemetry_started": ("info", "observed", "Gateway started telemetry on an ACK-confirmed STG2 session."),
+    "telemetry_closed": ("info", "observed", "Gateway closed the telemetry session."),
+    "telemetry_encrypted": ("info", "observed", "Mock receiver encrypted a simulated sensor reading."),
+    "telemetry_transmitted": ("info", "sent", "Mock receiver sent an encrypted sensor reading."),
+    "telemetry_authenticated": ("success", "accepted", "Gateway authenticated and validated a simulated sensor reading."),
+    "telemetry_auth_failure": ("error", "rejected", "Telemetry authentication tag verification failed."),
+    "telemetry_replay_rejected": ("error", "rejected", "Telemetry counter replay was rejected."),
+    "telemetry_wrong_session": ("warning", "rejected", "Telemetry did not match the confirmed STG2 session."),
+    "telemetry_wrong_device": ("warning", "rejected", "Telemetry sender or receiver identity did not match."),
+    "telemetry_unexpected_counter": ("warning", "rejected", "Telemetry counter did not match the next request."),
+    "telemetry_malformed": ("warning", "rejected", "Telemetry frame or sensor values were invalid."),
+    "telemetry_transport_error": ("warning", "failed", "Telemetry ended before a complete response could be received."),
     "test_valid": ("success", "passed", "Test case: valid exchange returned a verified ACK."),
     "test_replay": ("success", "passed", "Test case: replayed image received a NAK; reason unverified."),
     "test_tamper": ("success", "passed", "Test case: modified image received a NAK; reason unverified."),
@@ -88,7 +100,8 @@ class EventBatch:
             self.source, self.observer, *values, self.endpoint,
         ))
 
-    def flush(self):
+    def flush(self, *, reading=None):
+        """Persist a batch and its optional validated reading as one transaction."""
         if not self.rows:
             return
         try:
@@ -98,17 +111,24 @@ class EventBatch:
             placeholders = ", ".join("?" for _ in EVENT_COLUMNS)
             statement = f"INSERT INTO events ({columns}) VALUES ({placeholders})"
             try:
-                self._insert(statement)
+                self._insert(statement, reading)
             except sqlite3.OperationalError as exc:
-                if str(exc) != "no such table: events":
+                if str(exc) not in {"no such table: events", "no such table: telemetry_readings"}:
                     raise
                 initialize(self.path)
-                self._insert(statement)
+                self._insert(statement, reading)
         except (sqlite3.Error, OSError):
             logging.getLogger(__name__).warning("STG2 monitoring events could not be saved.")
         finally:
             self.rows.clear()
 
-    def _insert(self, statement):
+    def _insert(self, statement, reading):
         with connect(self.path) as db:
             db.executemany(statement, self.rows)
+            if reading is not None:
+                db.execute("""
+                    INSERT INTO telemetry_readings (
+                        endpoint, device_id, sequence, message_counter, session_established_ms,
+                        reading_timestamp_ms, temperature_centi, humidity_centi, voltage_mv, uptime_seconds
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, reading)

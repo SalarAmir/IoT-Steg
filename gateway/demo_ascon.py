@@ -21,6 +21,7 @@ from gateway.exchange_lock import exchange_lock
 from gateway.protocol_v2 import (CHALLENGE_MAGIC, HEADER_SIZE, make_frame,
                                  next_counter, verify_ack)
 from gateway.stego_v2 import embed, image_dimensions
+from gateway.telemetry import Collection, READING_SIZE, Session, TelemetryRejected, read_frame
 
 ROTATION_INTERVAL = 600
 
@@ -45,9 +46,11 @@ def receiver_source(host):
 
 
 def exchange(host=ESP32_IP, port=ESP32_PORT, *, image=None, frame_transform=None,
-             source=None, monitor_db=None):
+             source=None, monitor_db=None, telemetry=None):
     """One single handshake and key rotation. Return True only for authenticated ACK."""
     events = EventBatch(source or receiver_source(host), "gateway", monitor_db)
+    if telemetry is not None and (events.source != "mock" or receiver_source(host) != "mock"):
+        raise ValueError("Telemetry currently requires the local mock receiver.")
     if host == "localhost":
         events.endpoint = f"127.0.0.1:{port}"
     else:
@@ -57,7 +60,7 @@ def exchange(host=ESP32_IP, port=ESP32_PORT, *, image=None, frame_transform=None
             pass
     with exchange_lock():
         try:
-            return _exchange(host, port, image, frame_transform, events)
+            return _exchange(host, port, image, frame_transform, events, telemetry)
         except Exception:
             events.add("rotation_failure")
             raise
@@ -65,7 +68,7 @@ def exchange(host=ESP32_IP, port=ESP32_PORT, *, image=None, frame_transform=None
             events.flush()
 
 
-def _exchange(host, port, image, frame_transform, events):
+def _exchange(host, port, image, frame_transform, events, telemetry):
     cover = capture_image() if image is None else image
     new_session = secrets.token_bytes(16)
     events.add("session_generated")
@@ -132,7 +135,47 @@ def _exchange(host, port, image, frame_transform, events):
         events.add("ack_verified", exchange_ms=(time.perf_counter() - started) * 1000)
         events.add("rotation_success")
         print(f"[SUCCESS] Ascon session #{counter} installed; authenticated ACK")
+        with Session(new_session, challenge, counter) as session:
+            del new_session
+            session.confirm()
+            if telemetry is not None:
+                _collect_telemetry(sock, session, telemetry, events)
         return True
+
+
+def _collect_telemetry(sock, session, options, events):
+    events.add("telemetry_started")
+    events.flush()
+    next_request_at = time.monotonic()
+    try:
+        for _ in range(options.samples):
+            wait = next_request_at - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            sock.sendall(session.request())
+            frame = read_frame(sock, READING_SIZE)
+            if frame is None:
+                raise ConnectionError("Receiver closed before sending telemetry.")
+            reading = session.accept(frame)
+            next_request_at = time.monotonic() + options.interval
+            events.add("telemetry_authenticated")
+            events.flush(reading=(
+                events.endpoint, "EDGE-01", str(session.sequence), session.counter,
+                session.established_at, reading.timestamp_ms, reading.temperature_centi,
+                reading.humidity_centi, reading.voltage_mv, reading.uptime_seconds,
+            ))
+            print(f"[TELEMETRY] Simulated sample {session.counter}: "
+                  f"{reading.temperature_centi / 100:.2f} C, "
+                  f"{reading.humidity_centi / 100:.2f}% RH, {reading.voltage_mv / 1000:.3f} V")
+    except TelemetryRejected as exc:
+        events.add(exc.event_type)
+        print(f"[TELEMETRY] Collection stopped ({exc.event_type})")
+    except OSError:
+        events.add("telemetry_transport_error")
+        print("[TELEMETRY] Collection stopped (transport error)")
+    finally:
+        events.add("telemetry_closed")
+        print(f"[TELEMETRY] Validated {session.counter}/{options.samples} requested samples")
 
 
 def main():
@@ -140,15 +183,26 @@ def main():
     parser.add_argument("--count", type=int, default=1, help="Number of exchanges; 0=run continuously")
     parser.add_argument("--interval", type=float, default=ROTATION_INTERVAL,
                         help="Seconds between exchanges; 600=10 minutes")
+    parser.add_argument("--telemetry", action="store_true", help="Collect authenticated mock sensor readings")
+    parser.add_argument("--samples", type=int, default=10, help="Telemetry samples per STG2 session")
+    parser.add_argument("--telemetry-interval", type=float, default=2, help="Seconds between telemetry samples")
     args = parser.parse_args()
     if args.count < 0 or args.interval < 0:
         parser.error("count and interval must be nonnegative")
+    telemetry = None
+    if args.telemetry:
+        if receiver_source(ESP32_IP) != "mock":
+            parser.error("--telemetry requires the local mock receiver")
+        try:
+            telemetry = Collection(args.samples, args.telemetry_interval)
+        except ValueError as exc:
+            parser.error(str(exc))
     n = 0
     try:
         while args.count == 0 or n < args.count:
             n += 1
             start = time.monotonic()
-            if not exchange():
+            if not exchange(telemetry=telemetry):
                 raise SystemExit("[FAILED] Receiver rejected exchange")
             if args.count == 0 or n < args.count:
                 time.sleep(max(0, args.interval - (time.monotonic() - start)))

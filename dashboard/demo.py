@@ -47,16 +47,17 @@ class DemoJob:
             with self.lock:
                 self.state.update(running=False, message=message)
 
-    def exchanges(self, host, port, source, count):
+    def exchanges(self, host, port, source, count, telemetry=None):
         confirmed = 0
         for _ in range(count):
             try:
-                confirmed += int(exchange(host, port, source=source, monitor_db=self.path))
+                confirmed += int(exchange(host, port, source=source, monitor_db=self.path, telemetry=telemetry))
             except ExchangeBusy:
                 raise
             except (OSError, RuntimeError, ValueError):
                 continue
-        return f"{confirmed} of {count} exchanges confirmed by authenticated ACK."
+        message = f"{confirmed} of {count} exchanges confirmed by authenticated ACK."
+        return message + " See Telemetry for validated readings." if telemetry else message
 
     def security_tests(self):
         events = EventBatch("mock", "controlled_test", self.path)
