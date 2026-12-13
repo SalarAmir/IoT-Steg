@@ -190,6 +190,7 @@ def test_tcp_collection_rotation_dashboard_and_no_secrets(tmp_path, monkeypatch,
             wait_for(lambda: telemetry()["accepted"] == 1)
             active = telemetry()
             assert active["active_session_sequence"] == active["session_sequence"]
+            assert client.get("/api/activity").json["active_session"] == active["session_sequence"]
             assert collect(1).status_code == 409
         finally:
             permit_second.set()
@@ -218,6 +219,16 @@ def test_tcp_collection_rotation_dashboard_and_no_secrets(tmp_path, monkeypatch,
     assert client.get("/api/overview").json["successful"] == 3
     assert client.get("/api/overview").json["failed"] == 0
     assert len(set(generated_keys)) == len(set(derived_keys)) == 3
+    activity = client.get("/api/activity").json
+    assert activity["active_session"] is None
+    assert {event["event_type"] for event in activity["events"]} >= {
+        "tcp_closed", "telemetry_requested", "telemetry_sampled", "telemetry_authenticated",
+    }
+    initial = activity["events"][-3]["id"]
+    assert client.get(f"/api/activity?after={initial}").json["events"] == activity["events"][-2:]
+    assert client.get("/api/activity?after=-1").status_code == 400
+    filtered = client.get("/api/events?protocol=TEL2&outcome=rejected").json["events"]
+    assert [event["event_type"] for event in filtered] == ["telemetry_auth_failure"]
 
     with connect(db_path) as db:
         saved = "\n".join(db.iterdump()).encode()

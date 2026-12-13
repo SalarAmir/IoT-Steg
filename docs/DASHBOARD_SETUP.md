@@ -107,6 +107,11 @@ on the workstation to collect those logs.
 - EDGE-01 is the only supported protocol receiver. EDGE-02 and EDGE-03
   are planned slots. Recent activity means STG2 evidence in the last
   120 seconds. TCP availability is based on the last attempted connection.
+- Select a topology node to inspect its observed state. The map highlights
+  newly recorded network events. The STG2 handshake writes observations in
+  batches, so packet animations and **Event replay** show recorded ordering
+  at a fixed pace. They are separate from the measured exchange latency.
+  Stages without matching receiver evidence appear as unobserved.
 - Gateway timings run from TCP connect through authenticated ACK
   verification. Receiver decrypt time is measured independently.
   A gateway NAK gives no authenticated reason. Receiver-side observations
@@ -114,7 +119,8 @@ on the workstation to collect those logs.
   timestamps are assigned by the workstation in UTC.
 - The steganography preview embeds public sample text. Live PSNR and SSIM
   use the actual exchange images. Only the illustrative BMP pair is
-  served by Flask. CPU, RAM, energy, and BER remain unmeasured.
+  served by Flask. The pixel inspector and scaled RGB differences use that
+  pair. CPU, RAM, energy, and BER remain unmeasured.
 - In Mock mode, **Collect telemetry** runs a new STG2 exchange and requests
   authenticated simulated readings on the same connection. Readings are saved
   only after gateway validation. Physical telemetry support is pending.

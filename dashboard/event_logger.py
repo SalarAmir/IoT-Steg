@@ -10,7 +10,9 @@ from uuid import uuid4
 from dashboard.database import EVENT_COLUMNS, connect, database_path, initialize
 
 EVENTS = {
+    "tcp_connecting": ("info", "pending", "Gateway attempted to open a TCP connection."),
     "tcp_connected": ("info", "observed", "TCP connection established."),
+    "tcp_closed": ("info", "observed", "Gateway closed the exchange socket."),
     "tcp_unavailable": ("warning", "failed", "TCP connection could not be established."),
     "stg2_ready": ("info", "observed", "Receiver announced the STG2 protocol."),
     "incompatible_receiver": ("warning", "failed", "Receiver did not provide an STG2 challenge."),
@@ -41,6 +43,8 @@ EVENTS = {
     "rotation_success": ("success", "confirmed", "Gateway confirmed the session rotation."),
     "rotation_failure": ("error", "failed", "Gateway could not confirm the session rotation."),
     "telemetry_started": ("info", "observed", "Gateway started telemetry on an ACK-confirmed STG2 session."),
+    "telemetry_requested": ("info", "sent", "Gateway sent an authenticated TEL2 request."),
+    "telemetry_sampled": ("info", "observed", "Mock receiver produced a simulated sensor sample."),
     "telemetry_closed": ("info", "observed", "Gateway closed the telemetry session."),
     "telemetry_encrypted": ("info", "observed", "Mock receiver encrypted a simulated sensor reading."),
     "telemetry_transmitted": ("info", "sent", "Mock receiver sent an encrypted sensor reading."),

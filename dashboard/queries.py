@@ -105,15 +105,34 @@ class Reading:
             SELECT event_type, outcome, timestamp {gateway_events}
             AND outcome IN ('accepted', 'rejected') ORDER BY id DESC LIMIT 1
         """, (endpoint,))
-        lifecycle = first(self.db, f"""
-            SELECT event_type, sequence, timestamp {gateway_events}
-            AND event_type IN ('telemetry_started', 'telemetry_authenticated', 'telemetry_closed')
-            ORDER BY id DESC LIMIT 1
-        """, (endpoint,))
-        if (lifecycle and lifecycle["event_type"] != "telemetry_closed"
-                and lifecycle["timestamp"] >= cutoff(MAX_INTERVAL + FRAME_TIMEOUT + 3)):
-            data["active_session_sequence"] = lifecycle["sequence"]
+        data["active_session_sequence"] = self.active_telemetry()
         return data
+
+    def active_telemetry(self):
+        lifecycle = first(self.db, f"""
+            SELECT event_type, sequence, timestamp FROM events WHERE {self.scope}
+            AND observer = 'gateway'
+            AND event_type IN ('telemetry_started', 'telemetry_authenticated', 'telemetry_closed', 'tcp_closed')
+            AND (event_type != 'tcp_closed' OR sequence IS NOT NULL)
+            ORDER BY id DESC LIMIT 1
+        """, self.args)
+        if (lifecycle and lifecycle["event_type"] in {"telemetry_started", "telemetry_authenticated"}
+                and lifecycle["timestamp"] >= cutoff(MAX_INTERVAL + FRAME_TIMEOUT + 3)):
+            return lifecycle["sequence"]
+        return None
+
+    def activity(self, after):
+        columns = "id, timestamp, device_id, event_type, severity, outcome, sequence, exchange_id, source, observer"
+        if after:
+            events = rows(self.db, f"""
+                SELECT {columns} FROM events WHERE {self.scope} AND id > ? ORDER BY id LIMIT 400
+            """, (*self.args, after))
+        else:
+            events = rows(self.db, f"""
+                SELECT * FROM (SELECT {columns} FROM events WHERE {self.scope}
+                    ORDER BY id DESC LIMIT 400) ORDER BY id
+            """, self.args)
+        return dict(events=events, mode=self.mode, endpoint=self.args[1], active_session=self.active_telemetry())
 
     def overview(self):
         counts = dict(self.db.execute(
@@ -227,6 +246,7 @@ class Reading:
             ("severity", {"info", "success", "warning", "error"}),
             ("device_id", set(EDGES)),
             ("event_type", EVENTS),
+            ("outcome", {definition[1] for definition in EVENTS.values()}),
         ):
             value = query.get(field)
             if value:
@@ -234,6 +254,14 @@ class Reading:
                     raise ValueError(f"Invalid {field}.")
                 conditions.append(f"{field} = ?")
                 values.append(value)
+        protocol = query.get("protocol", "")
+        if protocol:
+            if protocol not in {"STG2", "TEL2"}:
+                raise ValueError("Invalid protocol.")
+            if protocol == "TEL2":
+                conditions.append("event_type GLOB 'telemetry_*'")
+            else:
+                conditions.append("event_type NOT GLOB 'telemetry_*'")
         period = query.get("period", "")
         windows = {"1h": 3600, "24h": 86400, "7d": 604800}
         if period:

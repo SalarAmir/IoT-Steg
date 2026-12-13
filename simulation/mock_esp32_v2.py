@@ -95,12 +95,17 @@ class MockReceiver:
             self._serve_telemetry(conn, session, events)
 
     def _serve_telemetry(self, conn, session, events):
+        def sample():
+            reading = self.sensor.sample()
+            events.add("telemetry_sampled")
+            return reading
+
         try:
             for _ in range(MAX_SAMPLES):
                 request = read_frame(conn, REQUEST_SIZE)
                 if request is None:
                     return
-                response = session.respond(request, self.sensor.sample)
+                response = session.respond(request, sample)
                 events.add("telemetry_encrypted")
                 conn.sendall(response)
                 events.add("telemetry_transmitted")

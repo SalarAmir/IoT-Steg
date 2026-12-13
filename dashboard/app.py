@@ -121,6 +121,17 @@ def create_app(path=None):
             clause, values = Reading(db).event_filter(request.args)
             return jsonify(events=rows(db, f"SELECT * {clause} LIMIT ?", (*values, limit)))
 
+    @app.get("/api/activity")
+    def activity():
+        try:
+            after = int(request.args.get("after", 0))
+        except ValueError:
+            raise ValueError("Activity cursor must be an integer.") from None
+        if not 0 <= after < 2**63:
+            raise ValueError("Activity cursor is out of range.")
+        with connect(path) as db:
+            return jsonify(Reading(db).activity(after))
+
     @app.get("/api/export")
     def export():
         with connect(path) as db:

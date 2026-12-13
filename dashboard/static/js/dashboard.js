@@ -2,7 +2,10 @@
 
 const byId = (id) => document.getElementById(id);
 const unavailable = "Unavailable";
-const text = (id, value) => { byId(id).textContent = value; };
+const text = (id, value) => {
+    const element = byId(id);
+    if (element.textContent !== String(value)) element.textContent = value;
+};
 const fmt = (value, digits, unit = "") => Number.isFinite(value) ? value.toFixed(digits) + unit : "—";
 const timestamp = (value) => value ? value.replace("T", " ").replace(/\.\d{3}Z$/, " UTC") : "—";
 const shortTime = (value) => value.slice(11, 19);
@@ -14,6 +17,12 @@ let page = "overview";
 let polling = false;
 let pollError = "";
 let commandPending = false;
+let lastReading = null;
+const operationMessages = {
+    exchange: "Exchange pending · awaiting confirmed outcome",
+    telemetry: "Starting STG2 exchange and collecting authenticated telemetry…",
+    "security-test": "Running offline STG2 regression suite…",
+};
 
 function node(tag, value = "", className = "") {
     const element = document.createElement(tag);
@@ -23,7 +32,11 @@ function node(tag, value = "", className = "") {
 }
 
 function cards(container, entries) {
-    byId(container).replaceChildren(...entries.map(([key, value]) => {
+    const root = byId(container);
+    const signature = JSON.stringify(entries);
+    if (root.dataset.signature === signature) return;
+    root.dataset.signature = signature;
+    root.replaceChildren(...entries.map(([key, value]) => {
         const card = node("div", "", "mini-card");
         card.append(node("small", key), node("strong", value));
         return card;
@@ -68,22 +81,18 @@ function showError(message) {
 
 function renderOverview(data) {
     text("mode-label", data.mode_label);
-    byId("mode-label").className = `pill ${data.mode === "illustrative" ? "warning" : "info"}`;
+    byId("mode-label").className = data.mode === "illustrative" ? "warning" : "";
     const activeJob = data.job.running || commandPending;
     for (const button of document.querySelectorAll("[data-exchange]")) {
         button.disabled = activeJob || data.mode === "illustrative" ||
             (button.hasAttribute("data-telemetry") && data.mode !== "mock");
     }
     byId("run-tests").disabled = activeJob;
-    const jobMessages = {
-        exchange: "Exchange pending · awaiting confirmed outcome",
-        telemetry: "Starting STG2 exchange and collecting authenticated telemetry…",
-        "security-test": "Running offline STG2 regression suite…",
-    };
+    byId("job-dot").className = `dot ${activeJob ? "warning pulse" : ""}`;
     text("job-message", data.job.running ?
-        jobMessages[data.job.kind] :
+        operationMessages[data.job.kind] :
         (data.job.message || (data.mode === "illustrative" ?
-            "Open Steganography to see the illustrative BMP comparison." : "Send a session key to the configured receiver.")));
+            "Open Steganography for the public BMP comparison." : "Ready for exchange")));
     for (const [field, value, note] of [
         ["active", data.active_nodes, `${data.registered_nodes} registered · ${data.configured_nodes} configured`],
         ["success", data.successful, "Gateway verified the ACK"],
@@ -94,13 +103,31 @@ function renderOverview(data) {
         text(`ov-${field}`, value);
         text(`ov-${field}-note`, note);
     }
-    cards("overview-detail", [
-        ["Observed replay rejections", data.replay_rejections ?? unavailable],
-        ["Observed authentication failures", data.auth_failures ?? unavailable],
-        ["Last verified exchange", timestamp(data.last_success?.timestamp)],
-        ["Latest PSNR", fmt(data.quality?.psnr, 2, " dB")],
-        ["Latest SSIM", fmt(data.quality?.ssim, 6)],
+    byId("ov-success").className = data.successful ? "success" : "";
+    byId("ov-failure").className = data.failed ? "error" : "";
+    byId("ov-rate").className = data.failed ? "warning" : data.successful ? "success" : "";
+    strip("security-summary", [
+        ["Observed replay rejections", data.replay_rejections ?? unavailable, "error"],
+        ["Observed authentication failures", data.auth_failures ?? unavailable, "error"],
+        ["Last verified exchange", timestamp(data.last_success?.timestamp), "success"],
     ]);
+}
+
+function renderStatus(overview) {
+    const active = operations.activeSession;
+    const available = overview.tcp?.event_type === "tcp_connected";
+    const failed = overview.tcp?.event_type === "tcp_unavailable";
+    text("status-gateway", active ? "TCP observed" : "Control ready");
+    text("status-receiver", active ? "TEL2 collecting" : failed ? "Last TCP failed" :
+        overview.active_nodes ? "Recently seen" : available ? "Seen earlier" :
+        (overview.configured_nodes ? "Unobserved" : "Unconfigured"));
+    byId("status-receiver").className = active ? "success" : failed ? "error" : "";
+    text("status-operation", overview.job.running ? ({
+        exchange: "Key exchange", telemetry: "Collection", "security-test": "Offline tests",
+    })[overview.job.kind] : active ? "Collection" : "Idle");
+    byId("status-operation").className = overview.job.running ? "warning" : "";
+    text("status-protocol", active ? "TEL2" : "STG2");
+    text("status-updated", new Date().toISOString().slice(11, 19));
 }
 
 function tcpStatus(tcp) {
@@ -109,13 +136,11 @@ function tcpStatus(tcp) {
 }
 
 function renderDevices(data) {
-    for (const device of data.devices.filter(item => item.id.startsWith("EDGE"))) {
-        text(`topo-${device.id}`, device.status);
-        byId(`dot-${device.id}`).className =
-            `dot ${device.status === "Recently observed" ? "success" : device.ip ? "warning" : ""}`;
-    }
-    if (page !== "devices") return;
-    byId("device-details").replaceChildren(...data.devices.map((device) => {
+    const root = byId("device-details");
+    const signature = JSON.stringify(data);
+    if (root.dataset.signature === signature) return;
+    root.dataset.signature = signature;
+    root.replaceChildren(...data.devices.map((device) => {
         const panel = node("article", "", "panel");
         const header = node("div", "", "panel-header");
         header.append(node("h2", device.id), node("span", device.status, `pill ${device.ip ? "info" : ""}`));
@@ -130,33 +155,55 @@ function renderDevices(data) {
             ["Authentication", label(device.auth)],
         );
         if (device.id === "EDGE-01") fields.push(["Physical USB serial", label(data.serial)]);
-        for (const [key, value] of fields) facts.append(node("dt", key), node("dd", value));
+        for (const [key, value] of fields) facts.append(node("dt", key), node("dd", value, "mono"));
         panel.append(header, facts);
         return panel;
     }));
 }
 
-function renderActivity(events) {
-    const list = byId("recent-events");
+const eventProtocol = event => event.event_type.startsWith("telemetry_") ? "TEL2" : "STG2";
+
+function renderActivity(events, id = "recent-events") {
+    const list = byId(id);
+    const signature = events.map(event => event.id).join(",");
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
     if (!events.length) {
-        list.replaceChildren(node("li", "Waiting for STG2 activity.", "empty"));
+        list.replaceChildren(node("li", id === "recent-events" ?
+            "Run an exchange to record network activity." : "No non-informational events in this view.", "empty"));
         return;
     }
     list.replaceChildren(...events.map((event) => {
         const row = node("li");
-        row.append(node("span", "", `dot ${event.severity}`), node("strong", label(event.event_type)),
-            node("small", `${event.device_id} · ${shortTime(event.timestamp)} UTC`));
+        const description = node("div");
+        description.append(node("strong", label(event.event_type)), node("p",
+            `${eventProtocol(event)} · ${event.device_id} · ${source(event)}`));
+        row.append(node("span", "", `dot ${event.severity}`), description,
+            node("small", `${shortTime(event.timestamp)} UTC`));
         return row;
     }));
 }
 
 function renderEvents(events) {
-    table("events-table", events, event => [
-        timestamp(event.timestamp), event.device_id, label(event.event_type),
-        node("span", label(event.severity), `pill ${event.severity}`), label(event.outcome),
-        event.description, node("span", event.sequence || event.exchange_id.slice(0, 10), "mono"),
-        source(event),
-    ], 8, "No events match these filters.");
+    renderActivity(events.filter(event => event.severity !== "info").slice(0, 5), "security-timeline");
+    const body = byId("events-table");
+    const signature = events.map(event => event.id).join(",");
+    if (body.dataset.signature === signature || body.contains(document.activeElement)) return;
+    body.dataset.signature = signature;
+    const opened = new Set([...body.querySelectorAll("details[open]")].map(detail => detail.dataset.event));
+    table("events-table", events, event => {
+        const detail = node("details");
+        detail.dataset.event = event.id;
+        detail.open = opened.has(String(event.id));
+        detail.append(node("summary", label(event.event_type)), node("p", event.description),
+            node("p", `Exchange ${event.exchange_id}`, "mono"));
+        return [
+            node("time", timestamp(event.timestamp), "mono"), node("span", event.device_id, "mono"),
+            node("span", eventProtocol(event), "mono"), detail,
+            node("span", label(event.severity), `pill ${event.severity}`), label(event.outcome),
+            node("span", event.sequence || event.exchange_id.slice(0, 10), "mono"), source(event),
+        ];
+    }, 8, "No matching events. Try changing a filter.");
 }
 
 function renderSessions(data) {
@@ -178,7 +225,28 @@ function renderSessions(data) {
     ], 5, "No key rotations have been observed.");
 }
 
-function chart(id, labels, values, {color = "#82b8ff", type = "line", threshold} = {}) {
+const sessionBoundaries = {
+    id: "sessionBoundaries",
+    beforeDatasetsDraw(chart) {
+        const {sessions, data} = chart.data.datasets[0];
+        if (!sessions) return;
+        const {ctx, chartArea, scales} = chart;
+        ctx.save();
+        ctx.strokeStyle = "#738f94";
+        ctx.setLineDash([3, 4]);
+        for (let index = 1; index < sessions.length; index++) {
+            if (sessions[index] === sessions[index - 1]) continue;
+            const x = scales.x.getPixelForValue((data[index - 1].x + data[index].x) / 2);
+            ctx.beginPath();
+            ctx.moveTo(x, chartArea.top);
+            ctx.lineTo(x, chartArea.bottom);
+            ctx.stroke();
+        }
+        ctx.restore();
+    },
+};
+
+function chart(id, labels, values, {color = "#6bd8d4", type = "line", threshold, sessions} = {}) {
     const canvas = byId(`${id}-chart`);
     const populated = values.some(value => value !== null) && (type !== "doughnut" || values.some(Boolean));
     if (!populated || !window.Chart) {
@@ -187,54 +255,72 @@ function chart(id, labels, values, {color = "#82b8ff", type = "line", threshold}
     }
     delete canvas.parentElement.dataset.empty;
     const datasets = [{
-        data: values, borderColor: type === "doughnut" ? "#131c2b" : color,
-        backgroundColor: type === "doughnut" ? ["#60d9ae", "#ff8e9c"] : color,
-        borderWidth: 2, pointRadius: 2, tension: 0.22,
+        data: sessions ? values.map((value, index) => ({x: Date.parse(labels[index]), y: value})) : values,
+        borderColor: type === "doughnut" ? "#151c22" : color,
+        backgroundColor: type === "doughnut" ? ["#83d8a6", "#f394a0"] : color,
+        borderWidth: 1.6, pointRadius: 2, tension: 0,
+        sessions,
     }];
+    if (sessions) datasets[0].segment = {
+        borderColor: context => sessions[context.p0DataIndex] === sessions[context.p1DataIndex] ? color : "transparent",
+    };
     if (threshold !== undefined) datasets.push({
         label: "Threshold", data: values.map(() => threshold), borderColor: "#f3c477",
         pointRadius: 0, borderDash: [4, 4], borderWidth: 1.5,
     });
-    const signature = JSON.stringify([labels, values]);
+    const signature = JSON.stringify([labels, values, sessions, threshold]);
     if (charts[id]) {
         const previous = charts[id];
         if (signature !== previous.signature) {
             previous.chart.data.labels = labels;
             previous.chart.data.datasets = datasets;
-            previous.chart.update("none");
+            previous.chart.options.animation = sessions && !reducedMotion.matches ? {duration: 160} : false;
+            previous.chart.update(sessions && !reducedMotion.matches ? "default" : "none");
             previous.signature = signature;
         }
         return;
     }
-    const axis = {ticks: {color: "#9baac0", maxTicksLimit: 7}, grid: {color: "#26344a"}};
+    const axis = {ticks: {color: "#a4b4bf", maxTicksLimit: 6, font: {family: "monospace", size: 10}}, grid: {color: "#2b3841"}};
+    const timeAxis = { ...axis, type: "linear", ticks: { ...axis.ticks,
+        callback: value => shortTime(new Date(value).toISOString()),
+    } };
     charts[id] = {signature, chart: new window.Chart(canvas, {
-        type, data: {labels, datasets}, options: {
+        type, data: {labels, datasets}, plugins: [sessionBoundaries], options: {
             responsive: true, maintainAspectRatio: false, animation: false,
-            plugins: {legend: {display: type === "doughnut", labels: {color: "#c5d1e2"}}},
-            scales: type === "doughnut" ? {} : {x: axis, y: {...axis, beginAtZero: threshold === undefined}},
+            plugins: {
+                legend: {display: type === "doughnut", labels: {color: "#c5d1e2"}},
+                tooltip: {callbacks: {
+                    title: items => sessions ? timestamp(new Date(items[0].parsed.x).toISOString()) : items[0].label,
+                    afterLabel: item => item.dataset.sessions ? `Session ${item.dataset.sessions[item.dataIndex]}` : "",
+                }},
+            },
+            scales: type === "doughnut" ? {} : {x: sessions ? timeAxis : axis, y: {...axis, beginAtZero: !sessions && threshold === undefined}},
         },
     })};
 }
 
 function metricSeries(id, events, metric, options) {
-    chart(id, events.map(event => shortTime(event.timestamp)), events.map(event => event[metric]), options);
+    chart(id, events.map(event => options?.sessions ? event.timestamp : shortTime(event.timestamp)),
+        events.map(event => event[metric]), options);
 }
 
 function imageFacts(data) {
     return [
         ["Resolution", data ? `${data.width} × ${data.height} px` : "—"],
         ["BMP size", data ? `${data.image_bytes.toLocaleString()} B` : "—"],
-        ["Embedded bytes", data?.frame_bytes ?? "—"], ["Capacity", data ? `${data.capacity_bytes} B` : "—"],
+        ["Embedded frame", data ? `${data.frame_bytes} B` : "—"],
+        ["Capacity used", data?.capacity_bytes ? `${fmt(100 * data.frame_bytes / data.capacity_bytes, 1, "%")} / ${data.capacity_bytes} B` : "—"],
         ["PSNR", fmt(data?.psnr, 2, " dB")], ["SSIM", fmt(data?.ssim, 6)],
     ];
 }
 
 function renderStego(overview, metrics, illustration) {
-    cards("quality-details", [...imageFacts(overview.quality),
+    strip("quality-details", [...imageFacts(overview.quality),
         ["Quality threshold", overview.quality ? label(overview.quality.outcome) : "Awaiting exchange"],
         ["Protocol frame size", `${metrics.frame_bytes} B`],
     ]);
-    cards("preview-details", imageFacts(illustration));
+    strip("preview-details", imageFacts(illustration));
+    text("quality-thresholds", `PSNR ≥ ${metrics.psnr_min} dB · SSIM ≥ ${metrics.ssim_min}`);
     metricSeries("psnr", metrics.quality, "psnr", {threshold: metrics.psnr_min});
     metricSeries("ssim", metrics.quality, "ssim", {color: "#60d9ae", threshold: metrics.ssim_min});
 }
@@ -249,27 +335,49 @@ function renderPerformance(overview, metrics) {
 
 function renderTelemetry(data, overview) {
     const simulated = data.source === "simulated";
-    text("telemetry-source", simulated ? "Simulated · authenticated" : unavailable);
+    const live = Boolean(data.active_session_sequence);
+    text("telemetry-source", live ? "Live · simulated" : simulated ? "Recorded · simulated" : unavailable);
     byId("telemetry-source").className = `pill ${simulated ? "success" : "warning"}`;
     let note = "Select Mock receiver to collect simulated readings.";
     if (overview.mode === "hardware") note = "Physical ESP32 telemetry support is pending.";
     if (overview.mode === "mock") note = overview.job.running && overview.job.kind === "telemetry" ?
         "Collection running on the mock receiver." : "Encrypted TCP readings from the virtual ESP32.";
     text("telemetry-note", note);
-    cards("telemetry-details", [
+    const readings = byId("telemetry-values");
+    strip("telemetry-values", [
         ["Temperature", fmt(data.temperature, 2, " °C")], ["Humidity", fmt(data.humidity, 2, "%")],
         ["Battery voltage", fmt(data.battery_voltage, 3, " V")],
-        ["Device uptime", fmt(data.uptime_seconds, 0, " s")], ["Reading timestamp", timestamp(data.timestamp)],
-        ["Message counter", data.message_counter ?? "—"], ["Active session sequence", data.active_session_sequence ?? "—"],
-        ["Latest reading session", data.session_sequence ?? "—"],
+        ["Device uptime", fmt(data.uptime_seconds, 0, " s")],
+    ]);
+    const readingId = data.history.at(-1)?.id ?? null;
+    if (readingId && lastReading && readingId !== lastReading && !reducedMotion.matches && !document.hidden) {
+        readings.classList.add("arrived");
+        setTimeout(() => readings.classList.remove("arrived"), 180);
+    }
+    lastReading = readingId;
+    strip("telemetry-details", [
+        ["Reading timestamp", timestamp(data.timestamp)],
+        ["Message counter", data.message_counter ?? "—"], ["Active session sequence", data.active_session_sequence ?? "—", "sequence"],
+        ["Latest reading session", data.session_sequence ?? "—", "sequence"],
         ["Accepted readings", overview.mode === "mock" ? data.accepted : "—"],
         ["Rejected readings", overview.mode === "mock" ? data.rejected : "—"],
         ["Last authentication result", data.last_authentication?.outcome === "accepted" ?
             "Authenticated" : label(data.last_authentication?.event_type)],
     ]);
-    metricSeries("telemetry-temperature", data.history, "temperature", {color: "#f3c477"});
-    metricSeries("telemetry-humidity", data.history, "humidity", {color: "#82b8ff"});
-    metricSeries("telemetry-voltage", data.history, "battery_voltage", {color: "#60d9ae"});
+    const sessions = data.history.map(row => row.session_sequence);
+    byId("telemetry-boundaries").hidden = new Set(sessions).size < 2;
+    metricSeries("telemetry-temperature", data.history, "temperature", {color: "#ebc582", sessions});
+    metricSeries("telemetry-humidity", data.history, "humidity", {color: "#8db9fb", sessions});
+    metricSeries("telemetry-voltage", data.history, "battery_voltage", {color: "#83d8a6", sessions});
+    const tableBody = byId("telemetry-table");
+    const signature = data.history.map(row => row.id).join(",");
+    if (tableBody.dataset.signature !== signature) {
+        tableBody.dataset.signature = signature;
+        table("telemetry-table", [...data.history].reverse(), row => [
+            node("span", timestamp(row.timestamp), "mono"), node("span", row.session_sequence, "mono"),
+            node("span", row.message_counter, "mono"), fmt(row.temperature, 2), fmt(row.humidity, 2, "%"), fmt(row.battery_voltage, 3, " V"),
+        ], 6, "Collect telemetry to view authenticated readings.");
+    }
 }
 
 function renderSerial(data) {
@@ -294,11 +402,16 @@ function renderSerial(data) {
 }
 
 async function populateSettings() {
-    const data = await request("/api/settings");
     const form = byId("settings-form");
-    form.elements.mode.value = data.mode;
-    form.elements.physical_host.value = data.physical_host;
-    form.elements.physical_port.value = data.physical_port;
+    for (const field of form.elements) field.disabled = true;
+    try {
+        const data = await request("/api/settings");
+        form.elements.mode.value = data.mode;
+        form.elements.physical_host.value = data.physical_host;
+        form.elements.physical_port.value = data.physical_port;
+    } finally {
+        for (const field of form.elements) field.disabled = false;
+    }
 }
 
 async function populatePorts() {
@@ -317,18 +430,25 @@ function eventQuery() {
 }
 
 async function refresh() {
-    if (polling) return;
+    if (polling || document.hidden) return;
     polling = true;
     try {
         const selected = page;
         const overview = await request("/api/overview");
+        if (page !== selected) return;
         renderOverview(overview);
+        const network = selected === "overview" || selected === "devices";
+        const devices = network ? await request("/api/devices") : null;
+        await operations.update(overview, devices);
+        if (page !== selected) return;
+        renderStatus(overview);
         if (selected === "overview") {
-            const [devices, {events}] = await Promise.all([request("/api/devices"), request("/api/events?limit=5")]);
-            renderDevices(devices);
-            renderActivity(events);
+            const {events} = await request("/api/events?limit=24");
+            const notable = events.filter(event => event.severity !== "info" ||
+                ["image_sent", "telemetry_requested", "telemetry_transmitted"].includes(event.event_type));
+            renderActivity((notable.length ? notable : events).slice(0, 5));
         } else if (selected === "devices") {
-            renderDevices(await request("/api/devices"));
+            renderDevices(devices);
         } else if (selected === "events") {
             const query = eventQuery();
             byId("filtered-export").href = `/api/export?${query}`;
@@ -338,6 +458,7 @@ async function refresh() {
         } else if (selected === "stego") {
             const [metrics, illustration] = await Promise.all([request("/api/metrics"), request("/api/illustration")]);
             renderStego(overview, metrics, illustration);
+            void stegoInspector.load();
         } else if (selected === "performance") {
             renderPerformance(overview, await request("/api/metrics"));
         } else if (selected === "telemetry") {
@@ -349,6 +470,7 @@ async function refresh() {
         pollError = "";
     } catch (error) {
         pollError = error.message;
+        text("status-gateway", "Data unavailable");
         showError(pollError);
     } finally {
         polling = false;
@@ -356,6 +478,7 @@ async function refresh() {
 }
 
 function navigate() {
+    operations.stopReplay();
     const destinations = [...document.querySelectorAll("[data-nav]")];
     const destination = destinations.find(link => link.dataset.nav === location.hash.slice(1)) || destinations[0];
     page = destination.dataset.nav;
@@ -367,19 +490,25 @@ function navigate() {
     text("page-name", destination.textContent.trim());
     showError("");
     if (page === "settings") {
-        Promise.all([populateSettings(), populatePorts()]).catch(error => showError(error.message));
+        populateSettings().catch(error => actionError("settings-command-error", error.message));
+        populatePorts().catch(error => actionError("serial-command-error", error.message));
     }
     void refresh();
 }
 
-async function command(path, body) {
+function actionError(target, message) {
+    text(target, message);
+    byId(target).hidden = !message;
+}
+
+async function command(path, body, target = "overview-command-error") {
     if (commandPending) return;
     commandPending = true;
-    showError("");
+    actionError(target, "");
     try {
         await request(path, body);
     } catch (error) {
-        showError(error.message);
+        actionError(target, error.message);
     } finally {
         commandPending = false;
         void refresh();
@@ -389,7 +518,7 @@ async function command(path, body) {
 for (const button of document.querySelectorAll("[data-exchange]")) {
     button.addEventListener("click", () => command("/api/demo/exchange", {
         count: Number(button.dataset.exchange), telemetry: button.hasAttribute("data-telemetry"),
-    }));
+    }, button.closest("[data-page]").dataset.page === "telemetry" ? "telemetry-command-error" : "overview-command-error"));
 }
 byId("run-tests").addEventListener("click", () => command("/api/demo/security-test", {}));
 byId("refresh").addEventListener("click", () => { showError(""); void refresh(); });
@@ -400,15 +529,51 @@ byId("settings-form").addEventListener("submit", (event) => {
     void command("/api/settings", {
         mode: fields.mode.value, physical_host: fields.physical_host.value.trim(),
         physical_port: Number(fields.physical_port.value),
-    });
+    }, "settings-command-error");
 });
 byId("serial-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const fields = event.currentTarget.elements;
-    void command("/api/serial/connect", {port: fields.port.value.trim(), baud: Number(fields.baud.value)});
+    void command("/api/serial/connect", {port: fields.port.value.trim(), baud: Number(fields.baud.value)}, "serial-command-error");
 });
-byId("serial-disconnect").addEventListener("click", () => command("/api/serial/disconnect", {}));
-byId("scan-ports").addEventListener("click", () => populatePorts().catch(error => showError(error.message)));
+byId("serial-disconnect").addEventListener("click", () => command("/api/serial/disconnect", {}, "serial-command-error"));
+byId("scan-ports").addEventListener("click", () => {
+    actionError("serial-command-error", "");
+    populatePorts().catch(error => actionError("serial-command-error", error.message));
+});
+
+const sidebarMedium = matchMedia("(min-width: 701px) and (max-width: 850px)");
+let sidebarPreference = localStorage.getItem("iot-steg-sidebar");
+function renderSidebar() {
+    const collapsed = sidebarPreference === "collapsed" || (sidebarPreference === null && sidebarMedium.matches);
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    document.body.classList.toggle("sidebar-expanded", sidebarPreference === "expanded");
+    const toggle = byId("sidebar-toggle");
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.setAttribute("aria-label", collapsed ? "Expand navigation" : "Collapse navigation");
+    toggle.title = toggle.getAttribute("aria-label");
+}
+byId("sidebar-toggle").addEventListener("click", () => {
+    sidebarPreference = document.body.classList.contains("sidebar-collapsed") ? "expanded" : "collapsed";
+    localStorage.setItem("iot-steg-sidebar", sidebarPreference);
+    renderSidebar();
+});
+sidebarMedium.addEventListener("change", renderSidebar);
+renderSidebar();
+document.querySelector(".skip-link").addEventListener("click", event => {
+    event.preventDefault();
+    byId("workspace").focus();
+});
+
+const operations = new Operations();
+const stegoInspector = new StegoInspector();
+new IntersectionObserver(([entry]) => {
+    entry.target.style.animationPlayState = entry.isIntersecting ? "running" : "paused";
+}).observe(byId("job-dot"));
 window.addEventListener("hashchange", navigate);
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) operations.stopReplay();
+    else void refresh();
+});
 navigate();
 window.setInterval(refresh, 800);

@@ -11,6 +11,7 @@ import secrets
 import socket
 import struct
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from dashboard.event_logger import EventBatch
@@ -34,6 +35,15 @@ def recv_exact(sock, length):
             raise ConnectionError("Unexpected socket close")
         data.extend(part)
     return bytes(data)
+
+
+@contextmanager
+def observed_socket(connection, events):
+    try:
+        with connection as sock:
+            yield sock
+    finally:
+        events.add("tcp_closed")
 
 
 def receiver_source(host):
@@ -74,12 +84,13 @@ def _exchange(host, port, image, frame_transform, events, telemetry):
     events.add("session_generated")
     # Create after challenge to bind this exact exchange and prevent replay.
     started = time.perf_counter()
+    events.add("tcp_connecting")
     try:
         connection = socket.create_connection((host, port), timeout=10)
     except OSError:
         events.add("tcp_unavailable")
         raise
-    with connection as sock:
+    with observed_socket(connection, events) as sock:
         events.add("tcp_connected")
         sock.settimeout(12)
         try:
@@ -153,6 +164,7 @@ def _collect_telemetry(sock, session, options, events):
             if wait > 0:
                 time.sleep(wait)
             sock.sendall(session.request())
+            events.add("telemetry_requested")
             frame = read_frame(sock, READING_SIZE)
             if frame is None:
                 raise ConnectionError("Receiver closed before sending telemetry.")
