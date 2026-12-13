@@ -25,6 +25,8 @@ data/stego_images/*
 # Logs and databases
 *.log
 *.db
+*.db-wal
+*.db-shm
 
 # Operating system
 .DS_Store
@@ -43,5 +45,7 @@ esp32/.vscode/
 esp32/.clangd
 # Local security demo state and firmware backups
 /data/protocol_v2_counter.txt
+/data/protocol_v2_counter.tmp
+/data/protocol_v2_counter.lock
 /esp32_legacy_backup.bin
 *.bak

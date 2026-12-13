@@ -7,6 +7,7 @@ import secrets
 import socket
 import struct
 import time
+from dashboard.event_logger import EventBatch
 from gateway.protocol_v2 import (CHALLENGE_MAGIC, create_ack, verify_frame)
 from gateway.stego_v2 import extract_bytes
 
@@ -21,13 +22,32 @@ def recv_exact(sock, n):
     return bytes(out)
 
 
+REJECTIONS = {
+    "Freshness timeout": "challenge_expired",
+    "Replay challenge mismatch": "replay_rejected",
+    "Replay sequence counter": "replay_rejected",
+    "Ascon authentication failed": "auth_failure",
+}
+
+
 class MockReceiver:
-    def __init__(self):
+    def __init__(self, *, monitor=False, monitor_db=None):
         self.last_counter = 0
         self.last_frame = None
         self.received = 0
+        self.monitor = monitor
+        self.monitor_db = monitor_db
 
     def serve_connection(self, conn, *, freshness=10):
+        events = EventBatch("mock", "mock_receiver", self.monitor_db)
+        try:
+            self._serve_connection(conn, freshness, events)
+        finally:
+            if self.monitor:
+                events.flush()
+
+    def _serve_connection(self, conn, freshness, events):
+        events.add("tcp_connected")
         conn.settimeout(12)
         challenge = secrets.token_bytes(16)
         started = time.monotonic()
@@ -40,13 +60,23 @@ class MockReceiver:
             if time.monotonic() - started > freshness:
                 raise ValueError("Freshness timeout")
             frame = extract_bytes(image)
-            session_key, seq, header = verify_frame(frame, challenge, last_counter=self.last_counter)
+            events.add("lsb_extracted")
+            timings = {}
+            session_key, seq, header = verify_frame(
+                frame, challenge, last_counter=self.last_counter, timings=timings,
+            )
+            events.sequence = seq
+            events.add("auth_success", **timings)
             self.last_counter = seq
             self.received += 1
             self.last_frame = image
+            events.add("mock_session_accepted")
             conn.sendall(create_ack(session_key, header))
+            events.add("ack_sent")
             print("[MOCK V2] Ascon authentication OK; authenticated ACK")
         except (ValueError, ConnectionError, OSError) as exc:
+            fallback = "malformed_frame" if isinstance(exc, ValueError) else "receiver_error"
+            events.add(REJECTIONS.get(str(exc), fallback))
             print(f"[MOCK V2] NAK: {exc}")
             try:
                 conn.sendall(b"NAK")
@@ -59,7 +89,7 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=9000)
     args = p.parse_args()
-    receiver = MockReceiver()
+    receiver = MockReceiver(monitor=True)
     with socket.socket() as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((args.host, args.port))

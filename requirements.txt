@@ -3,3 +3,5 @@ Pillow
 scikit-image
 pytest
 cryptography
+Flask>=3.1,<4
+pyserial>=3.5,<4

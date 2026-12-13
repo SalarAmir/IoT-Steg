@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IoT-Steg | Monitoring Workstation</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+  <script defer src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+</head>
+<body>
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 8-8 2 2-3 3 2 2"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M7 15l4-5 4 2 5-6"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12h5l3-7 4 14 3-7h5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 12 7-12 7Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 7v4m0 3v1"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/><rect x="10" y="10" width="4" height="4" rx=".5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+</svg>
+{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"></use></svg>{% endmacro %}
+<aside class="sidebar">
+  <a class="brand" href="#overview">{{ icon('shield') }}<span>IoT<span class="brand-hyphen">-</span>Steg<small>Monitoring workstation</small></span></a>
+  <nav aria-label="Dashboard">
+    {% for id, name, glyph in [('overview','Overview','grid'),('devices','Devices','network'),('events','Security Events','list'),('sessions','Key Management','key'),('stego','Steganography','image'),('performance','Performance','chart'),('telemetry','Telemetry','wave'),('settings','Settings','settings')] %}
+    <a href="#{{ id }}" data-nav="{{ id }}">{{ icon(glyph) }}<span>{{ name }}</span></a>
+    {% endfor %}
+  </nav>
+  <div class="sidebar-footer"><span class="dot info"></span><div><strong>STG2 protocol</strong><small>METU Northern Cyprus Campus</small></div></div>
+</aside>
+<main>
+  <header class="topbar">
+    <div class="breadcrumb"><span>Monitoring</span><span class="slash">/</span><strong id="page-name">Overview</strong></div>
+    <div class="top-actions"><span class="pill info" id="mode-label">Loading mode</span>
+      <button id="refresh" class="icon-button" title="Refresh dashboard" aria-label="Refresh dashboard">{{ icon('refresh') }}</button></div>
+  </header>
+  <div class="content">
+    <div id="api-error" class="notice error" role="alert" hidden></div>
+    <section data-page="overview">
+      <div class="page-heading"><div><h1>Security overview</h1><p>STG2 key exchange and receiver activity.</p></div>
+        <a class="button" href="/api/export?source=all">{{ icon('download') }} Export events</a>
+      </div>
+      <div class="command-panel">
+        <div class="command-icon">{{ icon('play') }}</div>
+        <div class="command-copy"><h2>Exchange controls</h2><p id="job-message" role="status">Send a session key to the configured receiver.</p></div>
+        <div class="button-row"><button data-exchange="1" class="primary">{{ icon('play') }} Run exchange</button>
+          <button data-exchange="3">Run 3 exchanges</button><button id="run-tests">Run security tests</button></div>
+      </div>
+      <div class="metrics-grid">
+        {% for id, label, glyph, tone in [
+          ('active','Recently observed nodes','network','info'),('success','Authenticated exchanges','check','success'),
+          ('failure','Failed exchanges','alert','error'),('rate','Exchange success rate','chart','success'),
+          ('latency','Mean round-trip latency','clock','info')] %}
+        <article class="metric"><div class="metric-top">{{ label }}<span class="metric-icon {{ tone }}">{{ icon(glyph) }}</span></div>
+          <strong id="ov-{{ id }}">—</strong><small id="ov-{{ id }}-note"></small></article>
+        {% endfor %}
+      </div>
+      <div class="mini-grid" id="overview-detail"></div>
+      <div class="panel-grid">
+        <article class="panel"><div class="panel-header"><div><h2>Network topology</h2><p>One configured receiver slot</p></div><a href="#devices">Device details →</a></div>
+          <div class="topology">
+            <div class="topology-root">
+              <div>{{ icon('monitor') }} <span>Workstation</span></div><span class="topology-link"></span><div>{{ icon('chip') }} <span>Gateway</span></div>
+            </div>
+            <div class="topology-branch"></div>
+            <div class="topology-edges">
+              {% for node in ['EDGE-01','EDGE-02','EDGE-03'] %}<div class="topology-node"><span class="dot" id="dot-{{ node }}"></span><strong>{{ node }}</strong><small id="topo-{{ node }}">Unconfigured</small></div>{% endfor %}
+            </div>
+          </div>
+        </article>
+        <article class="panel"><div class="panel-header"><div><h2>Recent activity</h2><p>Latest observed security events</p></div><a href="#events">Event history →</a></div>
+          <ul id="recent-events" class="activity"></ul>
+        </article>
+      </div>
+    </section>
+    <section data-page="devices" hidden>
+      <div class="page-heading"><div><h1>Devices</h1><p>TCP observations and independent USB serial status.</p></div><a class="button" href="#settings">Serial settings</a></div>
+      <div class="device-grid" id="device-details"></div>
+    </section>
+    <section data-page="events" hidden>
+      <div class="page-heading"><div><h1>Security events</h1><p>Sanitized observations and controlled test results in UTC.</p></div>
+        <a class="button" id="filtered-export" href="/api/export">{{ icon('download') }} Export CSV</a></div>
+      <article class="panel">
+        <form class="filters" id="event-filters">
+          <label>Source<select name="source"><option value="">Current mode</option><option value="all">All sources</option><option value="mock">Mock</option><option value="hardware">Physical</option></select></label>
+          <label>Severity<select name="severity"><option value="">Any severity</option><option>info</option><option>success</option><option>warning</option><option>error</option></select></label>
+          <label>Device<select name="device_id"><option value="">Any device</option><option>EDGE-01</option><option>EDGE-02</option><option>EDGE-03</option></select></label>
+          <label>Type<select name="event_type"><option value="">Any event</option>{% for event in event_types %}<option value="{{ event }}">{{ event.replace('_',' ') }}</option>{% endfor %}</select></label>
+          <label>Time<select name="period"><option value="">All time</option><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select></label>
+        </form>
+        <div class="table-wrap"><table><thead><tr><th>UTC timestamp</th><th>Device</th><th>Event</th><th>Severity</th><th>Outcome</th><th>Description</th><th>Sequence / ID</th><th>Source</th></tr></thead><tbody id="events-table"></tbody></table></div>
+      </article>
+    </section>
+    <section data-page="sessions" hidden>
+      <div class="page-heading"><div><h1>Key management</h1><p>Session establishment and key rotation history.</p></div></div>
+      <p class="notice warning">{{ icon('alert') }} STG2 uses a public demonstration KEK. This implementation is for academic demonstration only.</p>
+      <div id="session-details" class="mini-grid"></div>
+      <article class="panel"><div class="panel-header"><h2>Rotation history</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>UTC timestamp</th><th>Result</th><th>Sequence</th><th>Exchange ID</th><th>Source</th></tr></thead><tbody id="rotation-table"></tbody></table></div></article>
+    </section>
+    <section data-page="stego" hidden>
+      <div class="page-heading"><div><h1>Steganography</h1><p>Image quality, embedding capacity, and BMP previews.</p></div></div>
+      <article class="panel"><div class="panel-header"><div><h2>Measured exchange image</h2><p>SDD thresholds · PSNR ≥ 40 dB · SSIM ≥ 0.95</p></div></div><div class="mini-grid inset" id="quality-details"></div></article>
+      <article class="panel"><div class="panel-header"><div><h2>Cover and stego preview</h2><p>Illustrative BMP pair with a public sample payload.</p></div><span class="pill warning">Illustrative</span></div>
+        <div class="sample-grid"><figure><img src="/samples/cover.bmp" alt="Original demonstration BMP"><figcaption>Original cover</figcaption></figure>
+          <figure><img src="/samples/stego.bmp" alt="Demonstration BMP with public sample embedded"><figcaption>Corresponding stego image</figcaption></figure></div>
+        <div id="preview-details" class="mini-grid inset"></div>
+      </article>
+      <div class="panel-grid">
+        <article class="panel chart-panel"><h2>PSNR history</h2><div class="canvas-wrap"><canvas id="psnr-chart" aria-label="Measured PSNR history" role="img"></canvas></div></article>
+        <article class="panel chart-panel"><h2>SSIM history</h2><div class="canvas-wrap"><canvas id="ssim-chart" aria-label="Measured SSIM history" role="img"></canvas></div></article>
+      </div>
+    </section>
+    <section data-page="performance" hidden>
+      <div class="page-heading"><div><h1>Performance</h1><p>Gateway timings and receiver-side measurements.</p></div></div>
+      <div class="panel-grid">
+        {% for id, heading, note in [('latency','Exchange round-trip','TCP connect through authenticated ACK verification · ms'),('embedding','BMP embedding','Gateway LSB embedding, including BMP file I/O · ms'),('decryption','Receiver decryption','Ascon decryption reported by the receiver · ms'),('outcomes','Exchange outcomes','Confirmed and failed gateway exchanges'),('activity','Events over time','Observed events per UTC hour · last 24 hours')] %}
+        <article class="panel chart-panel"><h2>{{ heading }}</h2><p>{{ note }}</p><div class="canvas-wrap"><canvas id="{{ id }}-chart" aria-label="{{ heading }}" role="img"></canvas></div></article>
+        {% endfor %}
+        <article class="panel chart-panel"><h2>Hardware measurements</h2><dl class="facts">{% for name in ['CPU usage','RAM usage','Energy consumption','Bit error rate'] %}<dt>{{ name }}</dt><dd>Not measured</dd>{% endfor %}</dl></article>
+      </div>
+    </section>
+    <section data-page="telemetry" hidden>
+      <div class="page-heading"><div><h1>Telemetry</h1><p>Future ESP32 sensor integration.</p></div><span class="pill warning" id="telemetry-source">Unavailable</span></div>
+      <div class="mini-grid" id="telemetry-details"></div>
+    </section>
+    <section data-page="settings" hidden>
+      <div class="page-heading"><div><h1>Settings</h1><p>Choose the receiver and connect to ESP32 serial output.</p></div></div>
+      <div class="panel-grid settings-grid">
+        <article class="panel"><div class="panel-header"><h2>Operating mode</h2></div>
+          <form id="settings-form" class="form-stack">
+            <label>Mode<select name="mode"><option value="mock">Mock receiver • 127.0.0.1:9000</option><option value="hardware">Physical receiver</option><option value="illustrative">Illustrative demo data</option></select></label>
+            <label>Physical IPv4 address<input name="physical_host" required maxlength="15"></label>
+            <label>Physical TCP port<input name="physical_port" type="number" min="1" max="65535" required></label>
+            <label class="checkbox"><input type="checkbox" name="simulated_telemetry"> Show simulated telemetry</label>
+            <button type="submit" class="primary">Save settings</button>
+          </form>
+        </article>
+        <article class="panel"><div class="panel-header"><h2>USB serial</h2><span class="pill info" id="serial-state">Disconnected</span></div>
+          <form id="serial-form" class="form-stack">
+            <label>Serial port<input name="port" id="serial-port" list="serial-ports" placeholder="COM9 or /dev/ttyUSB0" required maxlength="120"><datalist id="serial-ports"></datalist></label>
+            <label>Baud rate<input name="baud" type="number" min="1200" max="2000000" value="115200" required></label>
+            <div class="button-row"><button class="primary" type="submit" id="serial-connect">Connect</button><button type="button" id="serial-disconnect">Disconnect</button><button type="button" id="scan-ports">Refresh ports</button></div>
+            <p id="firmware-state">Firmware unidentified. The basic Arduino TCP test sketch is a communication-only prototype.</p>
+          </form>
+        </article>
+      </div>
+      <article class="panel"><div class="panel-header"><div><h2>Live serial log</h2><p>Recognized firmware messages · UTC</p></div><span id="serial-omitted"></span></div>
+        <pre id="serial-log" tabindex="0">Connect to the ESP32 serial port to view firmware events.</pre></article>
+    </section>
+    <footer>IoT-Steg <span>·</span> Local monitoring workstation <span>·</span> UTC</footer>
+  </div>
+</main>
+</body>
+</html>

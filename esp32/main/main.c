@@ -128,10 +128,12 @@ static bool process_frame(const uint8_t frame[FRAME_BYTES],const uint8_t challen
   if(esp_timer_get_time()-issued_us>FRESHNESS_US){reject(fd,"10 second freshness deadline exceeded");return false;}
   uint8_t new_session[16];
   const uint8_t *nonce=frame+42;
+  int64_t decrypt_started=esp_timer_get_time();
   if(!ascon_aead128_decrypt(DEMO_KEK,nonce,frame,HEADER_BYTES,
                             frame+HEADER_BYTES,32,new_session)){
     reject(fd,"Ascon authentication failed");return false;
   }
+  int64_t decrypt_us=esp_timer_get_time()-decrypt_started;
   /* On hardware without trusted UTC, authenticated timestamp (bytes 18..25)
    * is retained but checked via 10-second receiver challenge deadline instead.
    * Never claim this alone enforces a global wall-clock timestamp window. */
@@ -154,6 +156,8 @@ static bool process_frame(const uint8_t frame[FRAME_BYTES],const uint8_t challen
   bool sent=send_exact(fd,(const uint8_t *)"ACK",3)&&
             send_exact(fd,ack_nonce,16)&&send_exact(fd,ct_tag,sizeof ct_tag);
   printf(sent?"[TCP] Authenticated ACK sent\n":"[TCP] Authenticated ACK send failed\n");
+  printf("[MONITOR] Decrypt seq=%llu us=%lld\n",
+         (unsigned long long)seq,(long long)decrypt_us);
   return sent;
 }
 
@@ -190,7 +194,10 @@ static void tcp_server(void) {
     }
     uint8_t frame[FRAME_BYTES];
     if(!extract_frame(image,image_size,frame)) reject(fd,"invalid BMP/stego payload");
-    else (void)process_frame(frame,challenge,issued,fd);
+    else {
+      (void)process_frame(frame,challenge,issued,fd);
+      printf("[MONITOR] LSB extracted\n");
+    }
     free(image);close(fd);
   }
 }

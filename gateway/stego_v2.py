@@ -31,6 +31,11 @@ def _positions(data):
             yield offset + row * stride + col
 
 
+def image_dimensions(data):
+    _, rowbytes, rows, _ = _image_layout(data)
+    return rowbytes // 3, rows
+
+
 def embed(image_path, payload: bytes, output="data/stego_images/stego_v2.bmp"):
     if len(payload) != FRAME_SIZE:
         raise ValueError("Wrong protocol frame size")

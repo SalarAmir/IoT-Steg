@@ -6,8 +6,11 @@ from skimage.metrics import (
     structural_similarity
 )
 
+PSNR_MIN = 40
+SSIM_MIN = 0.95
 
-def calculate_metrics(original_path, stego_path):
+
+def calculate_metrics(original_path, stego_path, *, report=True):
 
     original = np.array(
         Image.open(original_path).convert("RGB")
@@ -30,7 +33,8 @@ def calculate_metrics(original_path, stego_path):
         data_range=255
     )
 
-    print(f"[METRICS] PSNR: {psnr:.2f} dB")
-    print(f"[METRICS] SSIM: {ssim:.6f}")
+    if report:
+        print(f"[METRICS] PSNR: {psnr:.2f} dB")
+        print(f"[METRICS] SSIM: {ssim:.6f}")
 
     return psnr, ssim

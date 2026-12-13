@@ -82,19 +82,27 @@ def test_tampered_stego_rejected(valid_files, tmp_path):
 
 @pytest.fixture(scope="module")
 def mock_server():
-    proc = subprocess.Popen([sys.executable, "-m", "simulation.mock_esp32"], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        address = reservation.getsockname()
+    # Keep the legacy fixture independent of an active STG2 demo on port 9000.
+    code = "import sys; from simulation import mock_esp32; mock_esp32.PORT = int(sys.argv[1]); mock_esp32.main()"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, str(address[1])],
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
     try:
         for _ in range(50):
             if proc.poll() is not None:
                 raise RuntimeError("Mock receiver terminated")
             try:
-                with socket.create_connection(("127.0.0.1", 9000), timeout=0.1):
+                with socket.create_connection(address, timeout=0.1):
                     break
             except OSError:
                 time.sleep(0.1)
         else:
             raise RuntimeError("Mock receiver did not start")
-        yield
+        yield address
     finally:
         proc.terminate()
         try:
@@ -104,8 +112,8 @@ def mock_server():
             proc.wait()
 
 
-def send_bytes(data):
-    with socket.create_connection(("127.0.0.1", 9000), timeout=2) as sock:
+def send_bytes(data, address):
+    with socket.create_connection(address, timeout=2) as sock:
         sock.settimeout(3)
         sock.sendall(struct.pack("!I", len(data)))
         sock.sendall(data)
@@ -114,7 +122,7 @@ def send_bytes(data):
 
 def test_mock_receiver_ack(valid_files, mock_server):
     _, stego, _, _ = valid_files
-    assert send_image(stego, "127.0.0.1", 9000) is True
+    assert send_image(stego, *mock_server) is True
 
 
 def test_mock_receiver_nak_on_tamper(valid_files, mock_server):
@@ -122,16 +130,16 @@ def test_mock_receiver_nak_on_tamper(valid_files, mock_server):
     data = bytearray(stego.read_bytes())
     offset = int.from_bytes(data[10:14], "little")
     data[offset + 8] ^= 1
-    assert send_bytes(data) == b"NAK"
+    assert send_bytes(data, mock_server) == b"NAK"
 
 
 def test_mock_receiver_nak_on_invalid_file(mock_server):
-    assert send_bytes(b"not a bmp" * 20) == b"NAK"
+    assert send_bytes(b"not a bmp" * 20, mock_server) == b"NAK"
 
 
 @pytest.mark.xfail(reason="Replay/nonce cache and timestamp checking not implemented", strict=True)
 def test_replay_of_same_stego_must_be_rejected(valid_files, mock_server):
     _, stego, _, _ = valid_files
     data = stego.read_bytes()
-    assert send_bytes(data) == b"ACK"
-    assert send_bytes(data) == b"NAK", "Same valid key image was accepted twice"
+    assert send_bytes(data, mock_server) == b"ACK"
+    assert send_bytes(data, mock_server) == b"NAK", "Same valid key image was accepted twice"

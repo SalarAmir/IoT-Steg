@@ -54,7 +54,7 @@ def make_frame(session_key: bytes, challenge: bytes, *, counter: int, timestamp:
 
 
 def verify_frame(frame: bytes, challenge: bytes, *, last_counter=0,
-                 kek: bytes = DEMO_KEK) -> tuple[bytes, int, bytes]:
+                 kek: bytes = DEMO_KEK, timings=None) -> tuple[bytes, int, bytes]:
     """For mock receiver/tests only; physical receiver uses C validator."""
     if len(frame) != FRAME_SIZE:
         raise ValueError("Wrong frame size")
@@ -66,7 +66,10 @@ def verify_frame(frame: bytes, challenge: bytes, *, last_counter=0,
     if seq <= last_counter:
         raise ValueError("Replay sequence counter")
     # timestamp is authenticated and logged; ESP has no trusted UTC clock on AP-only mode.
+    started = time.perf_counter() if timings is not None else None
     session_key = decrypt(kek, nonce, frame[:HEADER_SIZE], frame[HEADER_SIZE:])
+    if timings is not None:
+        timings["decryption_ms"] = (time.perf_counter() - started) * 1000
     if len(session_key) != 16:
         raise ValueError("Wrong session key length")
     return session_key, seq, frame[:HEADER_SIZE]
